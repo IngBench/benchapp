@@ -21,8 +21,36 @@ export default function Presupuestos() {
         ciudad: '',
         cliente: 'GRUPO SAN CARLOS',
         fecha: new Date().toISOString().split('T')[0],
-        mostrarLote: false
+        mostrarLote: false,
+        nombrePartida: ''
     });
+
+    // Control rápido del Nombre de Partida (Ej. TULIPAN PB)
+    const [inputNombrePartida, setInputNombrePartida] = useState('');
+    const [guardandoNombrePartida, setGuardandoNombrePartida] = useState(false);
+
+    useEffect(() => {
+        if (presupuestoActivo) {
+            setInputNombrePartida(presupuestoActivo.nombrePartida || '');
+        }
+    }, [presupuestoActivo?.id, presupuestoActivo?.nombrePartida]);
+
+    const guardarNombrePartida = async () => {
+        if (!presupuestoActivo) return;
+        const nombreLimpio = inputNombrePartida.trim().toUpperCase();
+        setGuardandoNombrePartida(true);
+        try {
+            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
+                nombrePartida: nombreLimpio
+            });
+            setPresupuestoActivo(prev => prev ? { ...prev, nombrePartida: nombreLimpio } : null);
+        } catch (error) {
+            console.error('Error al guardar nombre de partida:', error);
+            alert('No se pudo guardar el nombre de la partida.');
+        } finally {
+            setGuardandoNombrePartida(false);
+        }
+    };
 
     // Control del Modal de edición de datos generales del presupuesto
     const [modalEditarPresupuesto, setModalEditarPresupuesto] = useState(false);
@@ -140,7 +168,8 @@ export default function Presupuestos() {
             partidas: [],
             preciosMateriales: [],
             precioGlobalKg: 0,
-            mostrarLote: formCabecera.mostrarLote || false
+            mostrarLote: formCabecera.mostrarLote || false,
+            nombrePartida: formCabecera.nombrePartida ? formCabecera.nombrePartida.trim().toUpperCase() : ''
         };
 
         try {
@@ -154,7 +183,8 @@ export default function Presupuestos() {
                 ciudad: '',
                 cliente: 'GRUPO SAN CARLOS',
                 fecha: new Date().toISOString().split('T')[0],
-                mostrarLote: false
+                mostrarLote: false,
+                nombrePartida: ''
             });
         } catch (error) {
             console.error('Error al crear presupuesto en la nube:', error);
@@ -179,7 +209,8 @@ export default function Presupuestos() {
             ciudad: p.ciudad || '',
             cliente: p.cliente || '',
             fecha: fechaIso,
-            mostrarLote: p.mostrarLote || false
+            mostrarLote: p.mostrarLote || false,
+            nombrePartida: p.nombrePartida || ''
         });
         setModalEditarPresupuesto(true);
     };
@@ -191,6 +222,7 @@ export default function Presupuestos() {
 
         const [anio, mes, dia] = formCabecera.fecha.split('-');
         const fechaFormateada = dia && mes && anio ? `${dia}/${mes}/${anio}` : formCabecera.fecha;
+        const nombrePartidaLimpio = formCabecera.nombrePartida ? formCabecera.nombrePartida.trim().toUpperCase() : '';
 
         try {
             await updateDoc(doc(db, 'presupuestos', editandoPresupuestoId), {
@@ -201,8 +233,24 @@ export default function Presupuestos() {
                 ciudad: formCabecera.ciudad.trim().toUpperCase(),
                 cliente: formCabecera.cliente.trim(),
                 fecha: fechaFormateada,
-                mostrarLote: formCabecera.mostrarLote || false
+                mostrarLote: formCabecera.mostrarLote || false,
+                nombrePartida: nombrePartidaLimpio
             });
+
+            if (presupuestoActivo && presupuestoActivo.id === editandoPresupuestoId) {
+                setPresupuestoActivo({
+                    ...presupuestoActivo,
+                    nombre: formCabecera.nombre.trim(),
+                    obraId: formCabecera.obraId || '',
+                    promocion: formCabecera.promocion.trim(),
+                    desarrollo: formCabecera.desarrollo.trim().toUpperCase(),
+                    ciudad: formCabecera.ciudad.trim().toUpperCase(),
+                    cliente: formCabecera.cliente.trim(),
+                    fecha: fechaFormateada,
+                    mostrarLote: formCabecera.mostrarLote || false,
+                    nombrePartida: nombrePartidaLimpio
+                });
+            }
 
             setModalEditarPresupuesto(false);
             setEditandoPresupuestoId(null);
@@ -900,6 +948,10 @@ export default function Presupuestos() {
         const encabezadoLote = incluyeLote ? 'Lote, ' : '';
         csv += `${encabezadoLote}Código, Descripción, Unidad, Cantidad, Módulos, Total Piezas, M2 Pintura, Tipo Pintura, Kgs x Pieza, P.U. Kg, P.U. x Pieza, Suma\n`;
 
+        if (presupuestoActivo.nombrePartida) {
+            csv += `"${presupuestoActivo.nombrePartida.replace(/"/g, '""')}"\n`;
+        }
+
         presupuestoActivo.partidas.forEach(p => {
             const finanzas = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
             const piezasTotales = p.cantidad * p.modulos;
@@ -1311,6 +1363,19 @@ export default function Presupuestos() {
                                         className="w-full p-2 border border-gray-300 rounded text-sm"
                                         value={formCabecera.fecha}
                                         onChange={e => setFormCabecera({ ...formCabecera, fecha: e.target.value })}
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                                        Nombre de la Partida / Prototipo (Opcional)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        placeholder="Ej. TULIPAN PB, FACHADA, REJAS..."
+                                        className="w-full p-2 border border-gray-300 rounded text-sm uppercase font-semibold text-gray-900"
+                                        value={formCabecera.nombrePartida || ''}
+                                        onChange={e => setFormCabecera({ ...formCabecera, nombrePartida: e.target.value })}
                                     />
                                 </div>
 
@@ -1903,6 +1968,47 @@ export default function Presupuestos() {
                             Precios calculados con base en el acero y pintura
                         </span>
                     </div>
+
+                    {/* BARRA PARA ASIGNAR NOMBRE A LA PARTIDA (EJ. TULIPAN PB) */}
+                    <div className="px-4 py-2.5 bg-blue-50/70 border-b border-blue-200/80 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-1 min-w-[280px]">
+                            <span className="text-xs font-black text-blue-950 uppercase tracking-wide flex items-center gap-1.5 flex-shrink-0">
+                                <span>🏷️</span> Nombre de la Partida:
+                            </span>
+                            <input
+                                type="text"
+                                className="flex-1 max-w-xs md:max-w-sm p-1.5 px-3 border border-blue-300 rounded-lg text-xs font-black uppercase text-blue-900 bg-white shadow-sm focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400 placeholder:font-normal"
+                                placeholder="Ej. TULIPAN PB"
+                                value={inputNombrePartida}
+                                onChange={e => setInputNombrePartida(e.target.value)}
+                                onKeyDown={e => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        guardarNombrePartida();
+                                    }
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={guardarNombrePartida}
+                                disabled={guardandoNombrePartida}
+                                className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs shadow-sm transition-colors flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-50"
+                                title="Guardar nombre de la partida"
+                            >
+                                <span>{guardandoNombrePartida ? '⏳' : '💾'}</span>
+                                <span>{guardandoNombrePartida ? 'Guardando...' : 'Guardar'}</span>
+                            </button>
+                        </div>
+                        {presupuestoActivo.nombrePartida && (
+                            <div className="text-[11px] text-blue-900 font-bold flex items-center gap-1.5">
+                                <span className="text-gray-500 font-medium">Partida activa:</span>
+                                <span className="bg-blue-600 text-white px-2.5 py-0.5 rounded font-black tracking-wide">
+                                    {presupuestoActivo.nombrePartida}
+                                </span>
+                            </div>
+                        )}
+                    </div>
+
                     <table className="w-full text-left text-xs whitespace-nowrap">
                         <thead className="bg-gray-100 border-b text-gray-700">
                             <tr>
@@ -1922,6 +2028,16 @@ export default function Presupuestos() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-200">
+                            {presupuestoActivo.nombrePartida && (
+                                <tr className="bg-gray-100 font-black border-y-2 border-gray-300">
+                                    <td
+                                        colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
+                                        className="p-2.5 px-4 text-left font-black text-gray-900 uppercase text-xs tracking-wider bg-gray-100"
+                                    >
+                                        {presupuestoActivo.nombrePartida}
+                                    </td>
+                                </tr>
+                            )}
                             {presupuestoActivo.partidas.length === 0 ? (
                                 <tr>
                                     <td colSpan={presupuestoActivo.mostrarLote ? 11 : 10} className="p-8 text-center text-gray-400 italic">
@@ -2288,6 +2404,12 @@ export default function Presupuestos() {
                                         <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Presupuesto:</td>
                                         <td className="font-extrabold text-sm text-black">{presupuestoActivo.nombre || presupuestoActivo.desarrollo}</td>
                                     </tr>
+                                    {presupuestoActivo.nombrePartida && (
+                                        <tr>
+                                            <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Partida / Prototipo:</td>
+                                            <td className="font-black text-xs text-black uppercase">{presupuestoActivo.nombrePartida}</td>
+                                        </tr>
+                                    )}
                                     <tr>
                                         <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Subcontrato:</td>
                                         <td className="text-xs text-black uppercase">HERRERÍA</td>
@@ -2339,6 +2461,16 @@ export default function Presupuestos() {
                                 </tr>
                             </thead>
                             <tbody>
+                                {presupuestoActivo.nombrePartida && (
+                                    <tr className="bg-gray-100 font-black">
+                                        <td
+                                            colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
+                                            className="border border-black px-2 py-1 text-left font-black uppercase text-[10px] bg-gray-100 text-black tracking-wide"
+                                        >
+                                            {presupuestoActivo.nombrePartida}
+                                        </td>
+                                    </tr>
+                                )}
                                 {presupuestoActivo.partidas.map(p => {
                                     const fin = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
                                     const pzas = p.cantidad * p.modulos;
@@ -2494,6 +2626,19 @@ export default function Presupuestos() {
                         />
                     </div>
 
+                    <div className="md:col-span-12">
+                        <label className="block text-xs font-bold text-gray-700 mb-1">
+                            Nombre de la Partida / Prototipo (Opcional)
+                        </label>
+                        <input
+                            type="text"
+                            placeholder="Ej. TULIPAN PB, FACHADA, REJAS..."
+                            className="w-full p-2.5 border border-gray-300 rounded-lg text-sm uppercase font-semibold text-gray-900"
+                            value={formCabecera.nombrePartida || ''}
+                            onChange={e => setFormCabecera({ ...formCabecera, nombrePartida: e.target.value })}
+                        />
+                    </div>
+
                     <div className="md:col-span-12 bg-indigo-50/70 p-3 rounded-lg border border-indigo-200 flex items-center justify-between">
                         <div>
                             <label className="text-xs font-bold text-indigo-950 block">
@@ -2624,6 +2769,19 @@ export default function Presupuestos() {
                                     className="w-full p-2 border border-gray-300 rounded text-sm"
                                     value={formCabecera.fecha}
                                     onChange={e => setFormCabecera({ ...formCabecera, fecha: e.target.value })}
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-gray-700 mb-1">
+                                    Nombre de la Partida / Prototipo (Opcional)
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Ej. TULIPAN PB, FACHADA, REJAS..."
+                                    className="w-full p-2 border border-gray-300 rounded text-sm uppercase font-semibold text-gray-900"
+                                    value={formCabecera.nombrePartida || ''}
+                                    onChange={e => setFormCabecera({ ...formCabecera, nombrePartida: e.target.value })}
                                 />
                             </div>
 

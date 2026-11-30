@@ -66,6 +66,7 @@ export interface PrecioMaterialPresupuesto {
 export interface PartidaPresupuesto {
     id: string;
     lote?: string; // Opcional: Lote o ubicación específica
+    nombrePartida?: string; // Opcional: Nombre de la partida/prototipo (ej. TULIPAN PB)
     modeloId: string;
     codigo: string;
     descripcion: string;
@@ -91,6 +92,7 @@ export interface Presupuesto {
     preciosMateriales: PrecioMaterialPresupuesto[]; // Precios congelados para este presupuesto
     precioGlobalKg?: number; // <--- NUEVO CAMPO AGREGADO
     mostrarLote?: boolean; // Habilitar/Deshabilitar columna de Lote para este presupuesto
+    nombrePartida?: string; // Nombre de la partida/prototipo principal (ej. TULIPAN PB)
 }
 
 // CONTROL DE USUARIOS Y ACCESOS
