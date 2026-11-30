@@ -93,6 +93,7 @@ export interface Presupuesto {
     precioGlobalKg?: number; // <--- NUEVO CAMPO AGREGADO
     mostrarLote?: boolean; // Habilitar/Deshabilitar columna de Lote para este presupuesto
     nombrePartida?: string; // Nombre de la partida/prototipo principal (ej. TULIPAN PB)
+    listaPartidas?: string[]; // Lista de partidas / prototipos (ej. ['TULIPAN PB', 'TULIPAN PA', 'TULIPAN 1ER NIVEL'])
 }
 
 // CONTROL DE USUARIOS Y ACCESOS

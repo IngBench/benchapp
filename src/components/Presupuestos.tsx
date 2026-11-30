@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Fragment } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { ModeloHerreria, Material, Presupuesto, PartidaPresupuesto, MaterialRequerido, Obra } from '../types';
@@ -25,32 +25,31 @@ export default function Presupuestos() {
         nombrePartida: ''
     });
 
-    // Control rápido del Nombre de Partida (Ej. TULIPAN PB)
-    const [inputNombrePartida, setInputNombrePartida] = useState('');
-    const [guardandoNombrePartida, setGuardandoNombrePartida] = useState(false);
+    // Helper para obtener lista unificada de partidas / prototipos (ej. TULIPAN PB, TULIPAN PA)
+    const obtenerListaPartidas = (p: Presupuesto | null): string[] => {
+        if (!p) return ['PARTIDA 1'];
+        const listaBase = p.listaPartidas || [];
+        const partidaPpal = p.nombrePartida ? [p.nombrePartida] : [];
+        const partidasDeItems = p.partidas?.map(item => item.nombrePartida).filter(Boolean) as string[] || [];
+        const unicas = Array.from(new Set([...listaBase, ...partidaPpal, ...partidasDeItems].map(s => s.trim().toUpperCase()).filter(Boolean)));
+        return unicas.length > 0 ? unicas : ['PARTIDA 1'];
+    };
+
+    // Control de múltiples Partidas / Prototipos (ej. TULIPAN PB, TULIPAN PA, TULIPAN 1ER NIVEL)
+    const [partidaSeleccionada, setPartidaSeleccionada] = useState<string>('');
+    const [modalAgregarPartida, setModalAgregarPartida] = useState(false);
+    const [inputNuevaPartida, setInputNuevaPartida] = useState('');
+    const [modalRenombrarPartida, setModalRenombrarPartida] = useState(false);
+    const [partidaARenombrar, setPartidaARenombrar] = useState<{ actual: string; nuevo: string } | null>(null);
 
     useEffect(() => {
         if (presupuestoActivo) {
-            setInputNombrePartida(presupuestoActivo.nombrePartida || '');
+            const list = obtenerListaPartidas(presupuestoActivo);
+            if (!partidaSeleccionada || !list.includes(partidaSeleccionada)) {
+                setPartidaSeleccionada(list[0]);
+            }
         }
-    }, [presupuestoActivo?.id, presupuestoActivo?.nombrePartida]);
-
-    const guardarNombrePartida = async () => {
-        if (!presupuestoActivo) return;
-        const nombreLimpio = inputNombrePartida.trim().toUpperCase();
-        setGuardandoNombrePartida(true);
-        try {
-            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
-                nombrePartida: nombreLimpio
-            });
-            setPresupuestoActivo(prev => prev ? { ...prev, nombrePartida: nombreLimpio } : null);
-        } catch (error) {
-            console.error('Error al guardar nombre de partida:', error);
-            alert('No se pudo guardar el nombre de la partida.');
-        } finally {
-            setGuardandoNombrePartida(false);
-        }
-    };
+    }, [presupuestoActivo?.id, presupuestoActivo?.listaPartidas, presupuestoActivo?.nombrePartida]);
 
     // Control del Modal de edición de datos generales del presupuesto
     const [modalEditarPresupuesto, setModalEditarPresupuesto] = useState(false);
@@ -700,6 +699,147 @@ export default function Presupuestos() {
         );
     };
 
+    // GESTIÓN DE MÚLTIPLES PARTIDAS / PROTOTIPOS (BOTÓN AGREGAR, RENOMBRAR, DUPLICAR, ELIMINAR)
+    const handleCrearNuevaPartida = async (nombreManual?: string) => {
+        if (!presupuestoActivo) return;
+        const nombreFinal = (nombreManual || inputNuevaPartida).trim().toUpperCase();
+        if (!nombreFinal) {
+            alert('Por favor ingresa un nombre para la partida (Ej. TULIPAN PA).');
+            return;
+        }
+
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        let nuevaLista = [...listActual];
+        if (!nuevaLista.includes(nombreFinal)) {
+            nuevaLista.push(nombreFinal);
+        }
+
+        try {
+            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
+                listaPartidas: nuevaLista,
+                nombrePartida: presupuestoActivo.nombrePartida || nombreFinal
+            });
+            setPartidaSeleccionada(nombreFinal);
+            setInputNuevaPartida('');
+            setModalAgregarPartida(false);
+        } catch (error) {
+            console.error('Error al agregar partida:', error);
+            alert('No se pudo guardar la nueva partida.');
+        }
+    };
+
+    const handleRenombrarPartida = async () => {
+        if (!presupuestoActivo || !partidaARenombrar) return;
+        const actual = partidaARenombrar.actual;
+        const nuevo = partidaARenombrar.nuevo.trim().toUpperCase();
+        if (!nuevo || nuevo === actual) {
+            setModalRenombrarPartida(false);
+            setPartidaARenombrar(null);
+            return;
+        }
+
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        const nuevaLista = listActual.map(nom => nom === actual ? nuevo : nom);
+
+        const partidasActualizadas = (presupuestoActivo.partidas || []).map(p => {
+            const nomActual = p.nombrePartida || (presupuestoActivo.nombrePartida || listActual[0]);
+            if (nomActual === actual) {
+                return { ...p, nombrePartida: nuevo };
+            }
+            return p;
+        });
+
+        const nuevoNombrePpal = presupuestoActivo.nombrePartida === actual ? nuevo : presupuestoActivo.nombrePartida;
+
+        try {
+            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
+                listaPartidas: nuevaLista,
+                nombrePartida: nuevoNombrePpal,
+                partidas: partidasActualizadas
+            });
+            if (partidaSeleccionada === actual) {
+                setPartidaSeleccionada(nuevo);
+            }
+            setModalRenombrarPartida(false);
+            setPartidaARenombrar(null);
+        } catch (error) {
+            console.error('Error al renombrar partida:', error);
+            alert('Error al renombrar la partida.');
+        }
+    };
+
+    const handleEliminarPartida = async (nombreAEliminar: string) => {
+        if (!presupuestoActivo) return;
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        const itemsDePartida = (presupuestoActivo.partidas || []).filter(p => {
+            const nomActual = p.nombrePartida || (presupuestoActivo.nombrePartida || listActual[0]);
+            return nomActual === nombreAEliminar;
+        });
+
+        const mensaje = itemsDePartida.length > 0
+            ? `¿Estás seguro de que deseas eliminar la partida "${nombreAEliminar}" y sus ${itemsDePartida.length} concepto(s) registrados?`
+            : `¿Deseas eliminar la partida vacía "${nombreAEliminar}"?`;
+
+        if (!confirm(mensaje)) return;
+
+        const nuevaLista = listActual.filter(n => n !== nombreAEliminar);
+        const partidasRestantes = (presupuestoActivo.partidas || []).filter(p => {
+            const nomActual = p.nombrePartida || (presupuestoActivo.nombrePartida || listActual[0]);
+            return nomActual !== nombreAEliminar;
+        });
+
+        try {
+            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
+                listaPartidas: nuevaLista.length > 0 ? nuevaLista : ['PARTIDA 1'],
+                nombrePartida: presupuestoActivo.nombrePartida === nombreAEliminar ? (nuevaLista[0] || '') : presupuestoActivo.nombrePartida,
+                partidas: partidasRestantes
+            });
+            if (partidaSeleccionada === nombreAEliminar) {
+                setPartidaSeleccionada(nuevaLista[0] || 'PARTIDA 1');
+            }
+        } catch (error) {
+            console.error('Error al eliminar partida:', error);
+            alert('No se pudo eliminar la partida.');
+        }
+    };
+
+    const handleDuplicarPartida = async (nombreOrigen: string) => {
+        if (!presupuestoActivo) return;
+        const nuevoNombreSugerido = `${nombreOrigen} (COPIA)`;
+        const nuevoNombre = prompt(`Ingresa el nombre para la partida duplicada (se clonarán todos los conceptos de ${nombreOrigen}):`, nuevoNombreSugerido);
+        if (!nuevoNombre || !nuevoNombre.trim()) return;
+
+        const nombreLimpio = nuevoNombre.trim().toUpperCase();
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        const itemsDePartida = (presupuestoActivo.partidas || []).filter(p => {
+            const nomActual = p.nombrePartida || (presupuestoActivo.nombrePartida || listActual[0]);
+            return nomActual === nombreOrigen;
+        });
+
+        const nuevasPartidasClonadas: PartidaPresupuesto[] = itemsDePartida.map((item, idx) => ({
+            ...item,
+            id: `${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+            nombrePartida: nombreLimpio
+        }));
+
+        let nuevaLista = [...listActual];
+        if (!nuevaLista.includes(nombreLimpio)) {
+            nuevaLista.push(nombreLimpio);
+        }
+
+        try {
+            await updateDoc(doc(db, 'presupuestos', presupuestoActivo.id), {
+                listaPartidas: nuevaLista,
+                partidas: [...(presupuestoActivo.partidas || []), ...nuevasPartidasClonadas]
+            });
+            setPartidaSeleccionada(nombreLimpio);
+            alert(`Partida "${nombreLimpio}" creada con éxito con ${nuevasPartidasClonadas.length} conceptos clonados.`);
+        } catch (error) {
+            console.error('Error al duplicar partida:', error);
+            alert('Error al duplicar la partida.');
+        }
+    };
+
     // AGREGAR O ACTUALIZAR PARTIDA
     const guardarPartida = async () => {
         if (!presupuestoActivo) return;
@@ -707,6 +847,9 @@ export default function Presupuestos() {
             alert('Por favor selecciona un modelo estructural.');
             return;
         }
+
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        const partidaActivaDestino = partidaSeleccionada.trim().toUpperCase() || listActual[0] || 'PARTIDA 1';
 
         const mod = modelos.find(m => m.id === modeloSel);
         const nuevosPrecios = [...(presupuestoActivo.preciosMateriales || [])];
@@ -724,6 +867,7 @@ export default function Presupuestos() {
                     return {
                         ...p,
                         lote: lote.trim(),
+                        nombrePartida: partidaActivaDestino,
                         modeloId: modeloSel,
                         codigo: codigo.trim(),
                         descripcion: descripcion.trim() || mod?.nombre || '',
@@ -752,6 +896,7 @@ export default function Presupuestos() {
             const nuevaPartida: PartidaPresupuesto = {
                 id: Date.now().toString(),
                 lote: lote.trim(),
+                nombrePartida: partidaActivaDestino,
                 modeloId: modeloSel,
                 codigo: codigo.trim(),
                 descripcion: descripcion.trim() || mod?.nombre || '',
@@ -790,6 +935,8 @@ export default function Presupuestos() {
     // CARGAR PARTIDA PARA EDITAR
     const cargarPartidaParaEditar = (p: PartidaPresupuesto) => {
         setPartidaEditandoId(p.id);
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        setPartidaSeleccionada(p.nombrePartida || listActual[0] || 'PARTIDA 1');
         setLote(p.lote || '');
         setModeloSel(p.modeloId);
         setCodigo(p.codigo);
@@ -948,16 +1095,24 @@ export default function Presupuestos() {
         const encabezadoLote = incluyeLote ? 'Lote, ' : '';
         csv += `${encabezadoLote}Código, Descripción, Unidad, Cantidad, Módulos, Total Piezas, M2 Pintura, Tipo Pintura, Kgs x Pieza, P.U. Kg, P.U. x Pieza, Suma\n`;
 
-        if (presupuestoActivo.nombrePartida) {
-            csv += `"${presupuestoActivo.nombrePartida.replace(/"/g, '""')}"\n`;
-        }
+        const listActual = obtenerListaPartidas(presupuestoActivo);
+        listActual.forEach(nomPartida => {
+            const itemsPartida = (presupuestoActivo.partidas || []).filter(p => {
+                const nomActual = p.nombrePartida || (presupuestoActivo.nombrePartida || listActual[0]);
+                return nomActual === nomPartida;
+            });
 
-        presupuestoActivo.partidas.forEach(p => {
-            const finanzas = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
-            const piezasTotales = p.cantidad * p.modulos;
-            const suma = finanzas.precioUnitarioFinal * piezasTotales;
-            const celdaLote = incluyeLote ? `"${(p.lote || '').replace(/"/g, '""')}", ` : '';
-            csv += `${celdaLote}${p.codigo},"${p.descripcion.replace(/"/g, '""')}",${p.unidad},${p.cantidad},${p.modulos},${piezasTotales},${finanzas.m2Pintura.toFixed(2)},${p.tipoPintura},${finanzas.kgTotales.toFixed(2)},${finanzas.precioKgCliente.toFixed(2)},${finanzas.precioUnitarioFinal.toFixed(2)},${suma.toFixed(2)}\n`;
+            if (itemsPartida.length > 0 || listActual.length > 1) {
+                csv += `"${nomPartida.replace(/"/g, '""')}"\n`;
+                itemsPartida.forEach(p => {
+                    const finanzas = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
+                    const piezasTotales = p.cantidad * p.modulos;
+                    const suma = finanzas.precioUnitarioFinal * piezasTotales;
+                    const celdaLote = incluyeLote ? `"${(p.lote || '').replace(/"/g, '""')}", ` : '';
+                    csv += `${celdaLote}${p.codigo},"${p.descripcion.replace(/"/g, '""')}",${p.unidad},${p.cantidad},${p.modulos},${piezasTotales},${finanzas.m2Pintura.toFixed(2)},${p.tipoPintura},${finanzas.kgTotales.toFixed(2)},${finanzas.precioKgCliente.toFixed(2)},${finanzas.precioUnitarioFinal.toFixed(2)},${suma.toFixed(2)}\n`;
+                });
+                csv += `\n`;
+            }
         });
 
         csv += `\nPRECIOS NETOS\nPRECIOS POR KG INCLUYEN PINTURA\n`;
@@ -1016,6 +1171,7 @@ export default function Presupuestos() {
     // VISTA DEL PRESUPUESTO ACTIVO (DETALLE)
     // ==========================================
     if (presupuestoActivo) {
+        const partidasFinales = obtenerListaPartidas(presupuestoActivo);
         let granTotal = 0;
         let sumatoriaPreciosKgCalculado = 0;
         let modelosConPrecio = 0;
@@ -1542,6 +1698,147 @@ export default function Presupuestos() {
                     </div>
                 )}
 
+                {/* MODAL PARA AGREGAR NUEVA PARTIDA / PROTOTIPO */}
+                {modalAgregarPartida && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
+                        <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-gray-200">
+                            <div className="flex justify-between items-center border-b pb-3 mb-4">
+                                <h3 className="font-bold text-lg text-gray-900 flex items-center gap-2">
+                                    <span>➕</span> Agregar Nueva Partida
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setModalAgregarPartida(false)}
+                                    className="text-gray-400 hover:text-gray-600 font-bold text-lg"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                            <form
+                                onSubmit={e => {
+                                    e.preventDefault();
+                                    handleCrearNuevaPartida();
+                                }}
+                                className="space-y-4"
+                            >
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                                        Nombre de la Partida / Prototipo <span className="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        required
+                                        placeholder="Ej. TULIPAN PA, TULIPAN 1ER NIVEL, FACHADA..."
+                                        className="w-full p-2.5 border border-blue-400 rounded-lg text-sm font-black uppercase text-blue-950 focus:ring-2 focus:ring-blue-500 bg-blue-50/30"
+                                        value={inputNuevaPartida}
+                                        onChange={e => setInputNuevaPartida(e.target.value)}
+                                    />
+                                    <p className="text-[11px] text-gray-500 mt-1">
+                                        Se creará un bloque independiente de conceptos para esta partida, como en tu Excel.
+                                    </p>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] font-bold text-gray-500 block mb-1.5">Sugerencias rápidas:</span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {['TULIPAN PB', 'TULIPAN PA', 'TULIPAN 1ER NIVEL', 'TULIPAN 2DO NIVEL', 'FACHADA', 'REJAS'].map(sug => (
+                                            <button
+                                                key={sug}
+                                                type="button"
+                                                onClick={() => setInputNuevaPartida(sug)}
+                                                className="text-[10px] bg-gray-100 hover:bg-blue-100 text-gray-700 hover:text-blue-900 px-2 py-1 rounded font-bold transition-colors border border-gray-200"
+                                            >
+                                                + {sug}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div className="flex justify-end gap-2 pt-3 border-t">
+                                    <button
+                                        type="button"
+                                        onClick={() => setModalAgregarPartida(false)}
+                                        className="px-4 py-2 border rounded-lg text-xs font-bold text-gray-600 hover:bg-gray-100"
+                                    >
+                                        Cancelar
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <span>💾</span> Crear y Seleccionar Partida
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )}
+
+                {/* MODAL PARA RENOMBRAR PARTIDA */}
+                {modalRenombrarPartida && partidaARenombrar && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 print:hidden">
+                        <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-gray-200">
+                            <div className="flex justify-between items-center border-b pb-3 mb-4">
+                                <h3 className="font-bold text-lg text-gray-900 flex items-center gap-2">
+                                    <span>✏️</span> Renombrar Partida
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setModalRenombrarPartida(false);
+                                        setPartidaARenombrar(null);
+                                    }}
+                                    className="text-gray-400 hover:text-gray-600 font-bold text-lg"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                            <form
+                                onSubmit={e => {
+                                    e.preventDefault();
+                                    handleRenombrarPartida();
+                                }}
+                                className="space-y-4"
+                            >
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-500 mb-1">Nombre Actual:</label>
+                                    <p className="text-sm font-bold text-gray-800 bg-gray-100 p-2 rounded">{partidaARenombrar.actual}</p>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                                        Nuevo Nombre <span className="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        required
+                                        className="w-full p-2.5 border border-blue-400 rounded-lg text-sm font-black uppercase text-blue-950 focus:ring-2 focus:ring-blue-500"
+                                        value={partidaARenombrar.nuevo}
+                                        onChange={e => setPartidaARenombrar({ ...partidaARenombrar, nuevo: e.target.value })}
+                                    />
+                                </div>
+                                <div className="flex justify-end gap-2 pt-3 border-t">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setModalRenombrarPartida(false);
+                                            setPartidaARenombrar(null);
+                                        }}
+                                        className="px-4 py-2 border rounded-lg text-xs font-bold text-gray-600 hover:bg-gray-100"
+                                    >
+                                        Cancelar
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs shadow cursor-pointer"
+                                    >
+                                        Guardar Cambios
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )}
+
                 {/* CUERPO DEL COTIZADOR */}
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
                     {/* PANEL IZQUIERDO: PRECIOS BASE DE MATERIALES Y TRAMOS REQUERIDOS */}
@@ -1820,6 +2117,38 @@ export default function Presupuestos() {
 
                         {/* FORMULARIO DE PARTIDA */}
                         <div className={`p-4 rounded-lg border ${partidaEditandoId ? 'bg-amber-50 border-amber-300' : 'bg-gray-50 border-gray-200'}`}>
+                            {/* SELECTOR DE PARTIDA DESTINO */}
+                            <div className="mb-3.5 pb-2.5 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2 bg-blue-50/70 p-2.5 rounded-lg border border-blue-200">
+                                <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+                                    <span className="text-xs font-black text-blue-950 uppercase tracking-wide flex items-center gap-1.5 flex-shrink-0">
+                                        <span>🏷️</span> Asignar Concepto a la Partida:
+                                    </span>
+                                    <select
+                                        className="p-1.5 px-3 border border-blue-400 rounded-lg text-xs font-black uppercase text-blue-950 bg-white shadow-sm focus:ring-2 focus:ring-blue-500"
+                                        value={partidaSeleccionada}
+                                        onChange={e => setPartidaSeleccionada(e.target.value)}
+                                    >
+                                        {partidasFinales.map(np => (
+                                            <option key={np} value={np}>
+                                                {np}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setInputNuevaPartida('');
+                                        setModalAgregarPartida(true);
+                                    }}
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs shadow-sm transition-colors flex items-center gap-1 cursor-pointer"
+                                    title="Crear una nueva partida (Ej. TULIPAN PA, TULIPAN 1ER NIVEL...)"
+                                >
+                                    <span>➕</span>
+                                    <span>Agregar Partida</span>
+                                </button>
+                            </div>
+
                             <div className="grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
                                 <div className="col-span-2">
                                     <div className="flex justify-between items-center mb-1">
@@ -1944,13 +2273,15 @@ export default function Presupuestos() {
                                     <button
                                         type="button"
                                         onClick={guardarPartida}
-                                        className={`flex-1 font-bold py-2.5 rounded-lg text-sm text-white shadow transition-colors ${
+                                        className={`flex-1 font-bold py-2.5 rounded-lg text-sm text-white shadow transition-colors cursor-pointer ${
                                             partidaEditandoId
                                                 ? 'bg-amber-600 hover:bg-amber-700'
                                                 : 'bg-blue-600 hover:bg-blue-700'
                                         }`}
                                     >
-                                        {partidaEditandoId ? '✓ Guardar Cambios de la Partida' : '+ Añadir Concepto al Presupuesto'}
+                                        {partidaEditandoId
+                                            ? `✓ Guardar Cambios en "${partidaSeleccionada}"`
+                                            : `+ Añadir Concepto a "${partidaSeleccionada}"`}
                                     </button>
                                 </div>
                             </div>
@@ -1960,53 +2291,69 @@ export default function Presupuestos() {
 
                 {/* TABLA DE PARTIDAS COTIZADAS */}
                 <div className="overflow-x-auto bg-white rounded-xl border border-gray-200 shadow-sm mt-6">
-                    <div className="p-3 bg-gray-50 border-b border-gray-200 flex justify-between items-center">
-                        <span className="text-xs font-bold uppercase tracking-wider text-gray-700">
-                            Partidas Registradas ({presupuestoActivo.partidas.length})
-                        </span>
-                        <span className="text-xs text-gray-500">
-                            Precios calculados con base en el acero y pintura
-                        </span>
+                    <div className="p-3 bg-gray-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-3">
+                        <div>
+                            <span className="text-xs font-bold uppercase tracking-wider text-gray-700 mr-2">
+                                Partidas Registradas ({presupuestoActivo.partidas.length} conceptos en {partidasFinales.length} {partidasFinales.length === 1 ? 'partida' : 'partidas'})
+                            </span>
+                            <span className="text-xs text-gray-500 block sm:inline">
+                                Precios calculados con base en el acero y pintura
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setInputNuevaPartida('');
+                                setModalAgregarPartida(true);
+                            }}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-lg text-xs shadow flex items-center gap-1.5 transition-all cursor-pointer hover:shadow-md"
+                        >
+                            <span className="text-sm">➕</span>
+                            <span>Agregar Partida</span>
+                        </button>
                     </div>
 
-                    {/* BARRA PARA ASIGNAR NOMBRE A LA PARTIDA (EJ. TULIPAN PB) */}
-                    <div className="px-4 py-2.5 bg-blue-50/70 border-b border-blue-200/80 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 flex-1 min-w-[280px]">
-                            <span className="text-xs font-black text-blue-950 uppercase tracking-wide flex items-center gap-1.5 flex-shrink-0">
-                                <span>🏷️</span> Nombre de la Partida:
+                    {/* BARRA DE PARTIDAS / PROTOTIPOS */}
+                    <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-black text-slate-800 uppercase tracking-wide flex items-center gap-1">
+                                <span>🏷️</span> Partidas ({partidasFinales.length}):
                             </span>
-                            <input
-                                type="text"
-                                className="flex-1 max-w-xs md:max-w-sm p-1.5 px-3 border border-blue-300 rounded-lg text-xs font-black uppercase text-blue-900 bg-white shadow-sm focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400 placeholder:font-normal"
-                                placeholder="Ej. TULIPAN PB"
-                                value={inputNombrePartida}
-                                onChange={e => setInputNombrePartida(e.target.value)}
-                                onKeyDown={e => {
-                                    if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        guardarNombrePartida();
-                                    }
-                                }}
-                            />
-                            <button
-                                type="button"
-                                onClick={guardarNombrePartida}
-                                disabled={guardandoNombrePartida}
-                                className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs shadow-sm transition-colors flex items-center gap-1 flex-shrink-0 cursor-pointer disabled:opacity-50"
-                                title="Guardar nombre de la partida"
-                            >
-                                <span>{guardandoNombrePartida ? '⏳' : '💾'}</span>
-                                <span>{guardandoNombrePartida ? 'Guardando...' : 'Guardar'}</span>
-                            </button>
+                            {partidasFinales.map(nomPartida => {
+                                const cant = (presupuestoActivo.partidas || []).filter(p => {
+                                    const pNom = p.nombrePartida || (presupuestoActivo.nombrePartida || partidasFinales[0]);
+                                    return pNom === nomPartida;
+                                }).length;
+                                const esActiva = partidaSeleccionada === nomPartida;
+                                return (
+                                    <button
+                                        key={nomPartida}
+                                        type="button"
+                                        onClick={() => setPartidaSeleccionada(nomPartida)}
+                                        className={`px-3 py-1 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 shadow-sm cursor-pointer ${
+                                            esActiva
+                                                ? 'bg-blue-600 text-white ring-2 ring-blue-400'
+                                                : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
+                                        }`}
+                                    >
+                                        <span>{nomPartida}</span>
+                                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${esActiva ? 'bg-blue-800 text-blue-100' : 'bg-slate-200 text-slate-600'}`}>
+                                            {cant}
+                                        </span>
+                                    </button>
+                                );
+                            })}
                         </div>
-                        {presupuestoActivo.nombrePartida && (
-                            <div className="text-[11px] text-blue-900 font-bold flex items-center gap-1.5">
-                                <span className="text-gray-500 font-medium">Partida activa:</span>
-                                <span className="bg-blue-600 text-white px-2.5 py-0.5 rounded font-black tracking-wide">
-                                    {presupuestoActivo.nombrePartida}
-                                </span>
-                            </div>
-                        )}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setInputNuevaPartida('');
+                                setModalAgregarPartida(true);
+                            }}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1 rounded-lg text-xs shadow-sm transition-colors flex items-center gap-1 cursor-pointer"
+                        >
+                            <span>➕ Nueva Partida</span>
+                        </button>
                     </div>
 
                     <table className="w-full text-left text-xs whitespace-nowrap">
@@ -2028,93 +2375,186 @@ export default function Presupuestos() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-200">
-                            {presupuestoActivo.nombrePartida && (
-                                <tr className="bg-gray-100 font-black border-y-2 border-gray-300">
-                                    <td
-                                        colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
-                                        className="p-2.5 px-4 text-left font-black text-gray-900 uppercase text-xs tracking-wider bg-gray-100"
-                                    >
-                                        {presupuestoActivo.nombrePartida}
-                                    </td>
-                                </tr>
-                            )}
-                            {presupuestoActivo.partidas.length === 0 ? (
-                                <tr>
-                                    <td colSpan={presupuestoActivo.mostrarLote ? 11 : 10} className="p-8 text-center text-gray-400 italic">
-                                        Sin partidas agregadas. Añade conceptos arriba para armar la cotización.
-                                    </td>
-                                </tr>
-                            ) : (
-                                presupuestoActivo.partidas.map(p => {
-                                    const finanzas = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
-                                    const fin = finanzas;
-                                    const piezasTotales = p.cantidad * p.modulos;
-                                    const suma = fin.precioUnitarioFinal * piezasTotales;
-                                    const estaEditando = partidaEditandoId === p.id;
+                            {partidasFinales.map(nomPartida => {
+                                const itemsDePartida = (presupuestoActivo.partidas || []).filter(p => {
+                                    const pNom = p.nombrePartida || (presupuestoActivo.nombrePartida || partidasFinales[0]);
+                                    return pNom === nomPartida;
+                                });
 
-                                    return (
-                                        <tr key={p.id} className={estaEditando ? 'bg-amber-100/70 font-semibold' : 'hover:bg-gray-50'}>
-                                            {presupuestoActivo.mostrarLote && (
-                                                <td className="p-2.5 font-black text-indigo-950 bg-indigo-50/30">{p.lote || '-'}</td>
-                                            )}
-                                            <td className="p-2.5 font-bold text-gray-800">{p.codigo || '-'}</td>
-                                            <td className="p-2.5 text-gray-700 whitespace-normal min-w-[240px] text-[11px] leading-tight">
-                                                <span className="block font-semibold mb-0.5">{p.descripcion}</span>
-                                                {p.tipoPintura !== 'Ninguna' && (
-                                                    <span className="text-purple-600 font-medium block text-[10px]">
-                                                        Pintura {p.tipoPintura} ({finanzas.m2Pintura.toFixed(2)} m²) = +${finanzas.costoPintura.toFixed(2)}/pza
-                                                    </span>
-                                                )}
-                                            </td>
-                                            <td className="p-2.5 text-center font-bold text-gray-900">{piezasTotales}</td>
-                                            <td className="p-2.5 text-center bg-purple-50/40 text-purple-700 font-medium">
-                                                {finanzas.m2Pintura.toFixed(2)} m²
-                                            </td>
-                                            <td className="p-2.5 text-center font-bold text-yellow-700 bg-yellow-50/40">
-                                                {finanzas.kgTotales.toFixed(2)}
-                                            </td>
-                                            <td className="p-2.5 text-right font-medium text-gray-400 line-through">
-                                                ${finanzas.precioKgCalculado.toFixed(2)}
-                                            </td>
-                                            <td className="p-2.5 text-right font-bold text-gray-800" title={`Base acero: $${finanzas.precioKgFinal.toFixed(2)}`}>
-                                                ${finanzas.precioKgCliente.toFixed(2)}
-                                            </td>
-                                            <td className="p-2.5 text-right font-black text-blue-700 bg-blue-50/30">
-                                                ${finanzas.precioUnitarioFinal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                            </td>
-                                            <td className="p-2.5 text-right font-black text-emerald-700 bg-emerald-50/20">
-                                                ${suma.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                            </td>
-                                            <td className="p-2.5 text-center space-x-1 whitespace-nowrap">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => cargarPartidaParaEditar(p)}
-                                                    className="bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold px-2 py-1 rounded text-[11px] transition-colors"
-                                                    title="Modificar esta partida"
-                                                >
-                                                    Editar
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => abrirEditorModelo(p.modeloId)}
-                                                    className="bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-2 py-1 rounded text-[11px] transition-colors"
-                                                    title="Editar materiales y medidas del modelo de herrería"
-                                                >
-                                                    📐 Modelo
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => eliminarPartida(p.id, p.descripcion)}
-                                                    className="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2 py-1 rounded text-[11px] transition-colors"
-                                                    title="Eliminar partida"
-                                                >
-                                                    ✕
-                                                </button>
+                                let subtotalPartidaDinero = 0;
+                                let subtotalPartidaPiezas = 0;
+                                itemsDePartida.forEach(p => {
+                                    const fin = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
+                                    const pzas = p.cantidad * p.modulos;
+                                    subtotalPartidaPiezas += pzas;
+                                    subtotalPartidaDinero += fin.precioUnitarioFinal * pzas;
+                                });
+
+                                return (
+                                    <Fragment key={nomPartida}>
+                                        {/* FILA DE ENCABEZADO DE LA PARTIDA (COMO EN EXCEL) */}
+                                        <tr className="bg-slate-800 text-white border-t-2 border-slate-900">
+                                            <td
+                                                colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
+                                                className="p-2.5 px-4 text-left"
+                                            >
+                                                <div className="flex flex-wrap justify-between items-center gap-2">
+                                                    <div className="flex items-center gap-2.5">
+                                                        <span className="text-amber-400 text-sm">🏷️</span>
+                                                        <span className="text-sm uppercase tracking-wider font-extrabold text-white">
+                                                            {nomPartida}
+                                                        </span>
+                                                        <span className="text-[11px] font-semibold text-slate-300 bg-slate-700/80 px-2 py-0.5 rounded-full">
+                                                            {itemsDePartida.length} concepto{itemsDePartida.length === 1 ? '' : 's'} ({subtotalPartidaPiezas} pzas)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setPartidaSeleccionada(nomPartida);
+                                                                window.scrollTo({ top: 380, behavior: 'smooth' });
+                                                            }}
+                                                            className="bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold px-2.5 py-1 rounded shadow-sm transition-colors flex items-center gap-1 cursor-pointer"
+                                                            title={`Añadir concepto a ${nomPartida}`}
+                                                        >
+                                                            <span>+ Concepto</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDuplicarPartida(nomPartida)}
+                                                            className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-bold px-2 py-1 rounded transition-colors flex items-center gap-1 cursor-pointer"
+                                                            title={`Duplicar todos los conceptos de ${nomPartida}`}
+                                                        >
+                                                            <span>📋 Duplicar</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setPartidaARenombrar({ actual: nomPartida, nuevo: nomPartida });
+                                                                setModalRenombrarPartida(true);
+                                                            }}
+                                                            className="bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-bold px-2 py-1 rounded transition-colors cursor-pointer"
+                                                            title="Renombrar partida"
+                                                        >
+                                                            <span>✏️</span>
+                                                        </button>
+                                                        {partidasFinales.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleEliminarPartida(nomPartida)}
+                                                                className="bg-red-700 hover:bg-red-600 text-white text-[11px] font-bold px-2 py-1 rounded transition-colors cursor-pointer"
+                                                                title="Eliminar partida y sus conceptos"
+                                                            >
+                                                                <span>🗑️</span>
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
                                             </td>
                                         </tr>
-                                    );
-                                })
-                            )}
+
+                                        {itemsDePartida.length === 0 ? (
+                                            <tr>
+                                                <td
+                                                    colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
+                                                    className="p-6 text-center text-gray-400 italic bg-gray-50/50"
+                                                >
+                                                    Sin conceptos en la partida "{nomPartida}". Haz clic arriba en <strong className="text-blue-600">+ Concepto</strong> para agregar elementos.
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            itemsDePartida.map(p => {
+                                                const finanzas = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
+                                                const fin = finanzas;
+                                                const piezasTotales = p.cantidad * p.modulos;
+                                                const suma = fin.precioUnitarioFinal * piezasTotales;
+                                                const estaEditando = partidaEditandoId === p.id;
+
+                                                return (
+                                                    <tr key={p.id} className={estaEditando ? 'bg-amber-100/70 font-semibold' : 'hover:bg-gray-50'}>
+                                                        {presupuestoActivo.mostrarLote && (
+                                                            <td className="p-2.5 font-black text-indigo-950 bg-indigo-50/30">{p.lote || '-'}</td>
+                                                        )}
+                                                        <td className="p-2.5 font-bold text-gray-800">{p.codigo || '-'}</td>
+                                                        <td className="p-2.5 text-gray-700 whitespace-normal min-w-[240px] text-[11px] leading-tight">
+                                                            <span className="block font-semibold mb-0.5">{p.descripcion}</span>
+                                                            {p.tipoPintura !== 'Ninguna' && (
+                                                                <span className="text-purple-600 font-medium block text-[10px]">
+                                                                    Pintura {p.tipoPintura} ({finanzas.m2Pintura.toFixed(2)} m²) = +${finanzas.costoPintura.toFixed(2)}/pza
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="p-2.5 text-center font-bold text-gray-900">{piezasTotales}</td>
+                                                        <td className="p-2.5 text-center bg-purple-50/40 text-purple-700 font-medium">
+                                                            {finanzas.m2Pintura.toFixed(2)} m²
+                                                        </td>
+                                                        <td className="p-2.5 text-center font-bold text-yellow-700 bg-yellow-50/40">
+                                                            {finanzas.kgTotales.toFixed(2)}
+                                                        </td>
+                                                        <td className="p-2.5 text-right font-medium text-gray-400 line-through">
+                                                            ${finanzas.precioKgCalculado.toFixed(2)}
+                                                        </td>
+                                                        <td className="p-2.5 text-right font-bold text-gray-800" title={`Base acero: $${finanzas.precioKgFinal.toFixed(2)}`}>
+                                                            ${finanzas.precioKgCliente.toFixed(2)}
+                                                        </td>
+                                                        <td className="p-2.5 text-right font-black text-blue-700 bg-blue-50/30">
+                                                            ${finanzas.precioUnitarioFinal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                        </td>
+                                                        <td className="p-2.5 text-right font-black text-emerald-700 bg-emerald-50/20">
+                                                            ${suma.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                        </td>
+                                                        <td className="p-2.5 text-center space-x-1 whitespace-nowrap">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => cargarPartidaParaEditar(p)}
+                                                                className="bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold px-2 py-1 rounded text-[11px] transition-colors"
+                                                                title="Modificar esta partida"
+                                                            >
+                                                                Editar
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => abrirEditorModelo(p.modeloId)}
+                                                                className="bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-2 py-1 rounded text-[11px] transition-colors"
+                                                                title="Editar materiales y medidas del modelo de herrería"
+                                                            >
+                                                                📐 Modelo
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => eliminarPartida(p.id, p.descripcion)}
+                                                                className="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-2 py-1 rounded text-[11px] transition-colors"
+                                                                title="Eliminar partida"
+                                                            >
+                                                                ✕
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+
+                                        {/* SUB-TOTAL DE LA PARTIDA SI HAY MÁS DE 1 PARTIDA Y TIENE CONCEPTOS */}
+                                        {itemsDePartida.length > 0 && partidasFinales.length > 1 && (
+                                            <tr className="bg-slate-100 font-bold text-slate-800 border-b-2 border-slate-300 text-[11px]">
+                                                <td
+                                                    colSpan={presupuestoActivo.mostrarLote ? 3 : 2}
+                                                    className="p-2 px-4 text-right uppercase tracking-wider text-slate-600"
+                                                >
+                                                    Subtotal {nomPartida}:
+                                                </td>
+                                                <td className="p-2 text-center text-slate-900 font-extrabold">{subtotalPartidaPiezas}</td>
+                                                <td colSpan={5} className="p-2"></td>
+                                                <td className="p-2 text-right text-emerald-800 font-extrabold">
+                                                    ${subtotalPartidaDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </td>
+                                                <td className="p-2"></td>
+                                            </tr>
+                                        )}
+                                    </Fragment>
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>
@@ -2461,36 +2901,67 @@ export default function Presupuestos() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {presupuestoActivo.nombrePartida && (
-                                    <tr className="bg-gray-100 font-black">
-                                        <td
-                                            colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
-                                            className="border border-black px-2 py-1 text-left font-black uppercase text-[10px] bg-gray-100 text-black tracking-wide"
-                                        >
-                                            {presupuestoActivo.nombrePartida}
-                                        </td>
-                                    </tr>
-                                )}
-                                {presupuestoActivo.partidas.map(p => {
-                                    const fin = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
-                                    const pzas = p.cantidad * p.modulos;
-                                    const pinturaDesc = p.tipoPintura !== 'Ninguna' ? ` (Incluye Pintura ${p.tipoPintura})` : '';
+                                {partidasFinales.map(nomPartida => {
+                                    const itemsDePartida = (presupuestoActivo.partidas || []).filter(p => {
+                                        const pNom = p.nombrePartida || (presupuestoActivo.nombrePartida || partidasFinales[0]);
+                                        return pNom === nomPartida;
+                                    });
+
+                                    let subtotalPzas = 0;
+                                    let subtotalDinero = 0;
+                                    itemsDePartida.forEach(p => {
+                                        const fin = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
+                                        const pzas = p.cantidad * p.modulos;
+                                        subtotalPzas += pzas;
+                                        subtotalDinero += fin.precioUnitarioFinal * pzas;
+                                    });
+
                                     return (
-                                        <tr key={p.id}>
-                                            {presupuestoActivo.mostrarLote && (
-                                                <td className="border border-black px-1 py-0.5 font-bold break-words">{p.lote || '-'}</td>
+                                        <Fragment key={nomPartida}>
+                                            <tr className="bg-gray-200 font-black">
+                                                <td
+                                                    colSpan={presupuestoActivo.mostrarLote ? 11 : 10}
+                                                    className="border border-black px-2 py-1 text-left font-black uppercase text-[10px] bg-gray-200 text-black tracking-wide"
+                                                >
+                                                    {nomPartida}
+                                                </td>
+                                            </tr>
+                                            {itemsDePartida.map(p => {
+                                                const fin = calcularFinanzasPartida(p, presupuestoActivo.precioGlobalKg);
+                                                const pzas = p.cantidad * p.modulos;
+                                                const pinturaDesc = p.tipoPintura !== 'Ninguna' ? ` (Incluye Pintura ${p.tipoPintura})` : '';
+                                                return (
+                                                    <tr key={p.id}>
+                                                        {presupuestoActivo.mostrarLote && (
+                                                            <td className="border border-black px-1 py-0.5 font-bold break-words">{p.lote || '-'}</td>
+                                                        )}
+                                                        <td className="border border-black px-1 py-0.5 font-bold break-words">{p.codigo}</td>
+                                                        <td className="border border-black px-1.5 py-0.5 text-left break-words leading-tight">{p.descripcion}{pinturaDesc}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">{p.unidad}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">{p.cantidad}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">{p.modulos}</td>
+                                                        <td className="border border-black px-0.5 py-0.5 font-bold">{pzas}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">${fin.precioKgCliente.toFixed(2)}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">{fin.kgTotales.toFixed(2)}</td>
+                                                        <td className="border border-black px-0.5 py-0.5">${fin.precioUnitarioFinal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                        <td className="border border-black px-1 py-0.5 font-bold text-right">${(fin.precioUnitarioFinal * pzas).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                    </tr>
+                                                );
+                                            })}
+                                            {itemsDePartida.length > 0 && partidasFinales.length > 1 && (
+                                                <tr className="font-bold bg-gray-100">
+                                                    <td colSpan={presupuestoActivo.mostrarLote ? 3 : 2} className="border border-black px-1 py-0.5 text-right uppercase text-[8px]">
+                                                        Subtotal {nomPartida}:
+                                                    </td>
+                                                    <td colSpan={3} className="border border-black"></td>
+                                                    <td className="border border-black px-0.5 py-0.5 font-bold">{subtotalPzas}</td>
+                                                    <td colSpan={3} className="border border-black"></td>
+                                                    <td className="border border-black px-1 py-0.5 font-bold text-right text-[8.5px]">
+                                                        ${subtotalDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    </td>
+                                                </tr>
                                             )}
-                                            <td className="border border-black px-1 py-0.5 font-bold break-words">{p.codigo}</td>
-                                            <td className="border border-black px-1.5 py-0.5 text-left break-words leading-tight">{p.descripcion}{pinturaDesc}</td>
-                                            <td className="border border-black px-0.5 py-0.5">{p.unidad}</td>
-                                            <td className="border border-black px-0.5 py-0.5">{p.cantidad}</td>
-                                            <td className="border border-black px-0.5 py-0.5">{p.modulos}</td>
-                                            <td className="border border-black px-0.5 py-0.5 font-bold">{pzas}</td>
-                                            <td className="border border-black px-0.5 py-0.5">${fin.precioKgCliente.toFixed(2)}</td>
-                                            <td className="border border-black px-0.5 py-0.5">{fin.kgTotales.toFixed(2)}</td>
-                                            <td className="border border-black px-0.5 py-0.5">${fin.precioUnitarioFinal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                                            <td className="border border-black px-1 py-0.5 font-bold text-right">${(fin.precioUnitarioFinal * pzas).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                                        </tr>
+                                        </Fragment>
                                     );
                                 })}
                                 <tr>
