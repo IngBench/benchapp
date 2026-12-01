@@ -2844,12 +2844,6 @@ export default function Presupuestos() {
                                         <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Presupuesto:</td>
                                         <td className="font-extrabold text-sm text-black">{presupuestoActivo.nombre || presupuestoActivo.desarrollo}</td>
                                     </tr>
-                                    {presupuestoActivo.nombrePartida && (
-                                        <tr>
-                                            <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Partida / Prototipo:</td>
-                                            <td className="font-black text-xs text-black uppercase">{presupuestoActivo.nombrePartida}</td>
-                                        </tr>
-                                    )}
                                     <tr>
                                         <td className="font-bold pr-4 py-0.5 text-xs text-black whitespace-nowrap">Subcontrato:</td>
                                         <td className="text-xs text-black uppercase">HERRERÍA</td>
