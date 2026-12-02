@@ -1,0 +1,45 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "maquinaria_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "machineId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "maquinaria_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "locationId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "maquinaria_registros",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "operatorId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "facturas_cobranza",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "obraId", "order": "ASCENDING" },
+        { "fieldPath": "fechaEmision", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "facturas_cobranza",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "obraId", "order": "ASCENDING" },
+        { "fieldPath": "estatus", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

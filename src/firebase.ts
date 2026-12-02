@@ -1,5 +1,11 @@
 import { initializeApp, getApps } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore
+} from "firebase/firestore";
 import { getAuth, createUserWithEmailAndPassword, signOut } from "firebase/auth";
 
 export const firebaseConfig = {
@@ -14,8 +20,20 @@ export const firebaseConfig = {
 // Inicializar Firebase
 const app = initializeApp(firebaseConfig);
 
+// Inicializar Firestore con caché persistente multi-pestaña para reducir lecturas facturables y acelerar cargas
+let firestoreInstance: Firestore;
+try {
+  firestoreInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  });
+} catch {
+  firestoreInstance = getFirestore(app);
+}
+
 // Exportar la Base de Datos y la Autenticación para usarlas en toda la app
-export const db = getFirestore(app);
+export const db = firestoreInstance;
 export const auth = getAuth(app);
 
 // Helper para crear un nuevo usuario en Firebase Auth sin cerrar la sesión actual del administrador

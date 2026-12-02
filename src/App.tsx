@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { 
   onAuthStateChanged, 
   signOut, 
@@ -10,18 +10,20 @@ import {
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import Login from './components/Login';
-
-import Obras from './components/Obras';
-import Inventario from './components/Inventario';
-import ModelosHerreria from './components/ModelosHerreria';
-import DestajosTaller from './components/DestajosTaller';
-import Presupuestos from './components/Presupuestos';
-import CatalogoMateriales from './components/CatalogoMateriales';
-import ControlUsuarios from './components/ControlUsuarios';
-import MachineryControl from './components/MachineryControl';
-import Reportes from './components/Reportes';
-import FacturacionCobranza from './components/FacturacionCobranza';
+import { ErpDataProvider } from './context/ErpDataContext';
 import { type UsuarioERP, type ModuloApp } from './types';
+
+// Code Splitting: carga bajo demanda de cada módulo del ERP
+const Obras = lazy(() => import('./components/Obras'));
+const Inventario = lazy(() => import('./components/Inventario'));
+const ModelosHerreria = lazy(() => import('./components/ModelosHerreria'));
+const DestajosTaller = lazy(() => import('./components/DestajosTaller'));
+const Presupuestos = lazy(() => import('./components/Presupuestos'));
+const CatalogoMateriales = lazy(() => import('./components/CatalogoMateriales'));
+const ControlUsuarios = lazy(() => import('./components/ControlUsuarios'));
+const MachineryControl = lazy(() => import('./components/MachineryControl'));
+const Reportes = lazy(() => import('./components/Reportes'));
+const FacturacionCobranza = lazy(() => import('./components/FacturacionCobranza'));
 
 const SENSITIVE_STORAGE_KEYS = [
   'invoices_db',
@@ -497,27 +499,38 @@ export default function App() {
       </aside>
 
       {/* ======================================================== */}
-      {/* ÁREA PRINCIPAL DE TRABAJO (MÓDULOS) */}
+      {/* ÁREA PRINCIPAL DE TRABAJO (MÓDULOS CON CODE SPLITTING) */}
       {/* ======================================================== */}
       <main className="flex-1 overflow-y-auto overflow-x-hidden bg-gray-100 dark:bg-gray-950 text-gray-900 dark:text-gray-100 p-3 sm:p-5 md:p-8 print:p-0 print:overflow-visible print:block print:h-auto print:max-h-none transition-colors">
         <div className="max-w-7xl mx-auto w-full print:max-w-none print:m-0 print:p-0 print:w-full">
-          {activeView === 'obras' && <Obras />}
-          {activeView === 'presupuestos' && <Presupuestos />}
-          {activeView === 'facturacion' && (
-            <FacturacionCobranza
-              usuarioEmail={usuarioActivo?.email || undefined}
-              esAdmin={perfilUsuario.rol === 'Administrador'}
-            />
-          )}
-          {activeView === 'almacen' && <Inventario />}
-          {activeView === 'catalogo' && <ModelosHerreria />}
-          {activeView === 'fabricacion' && <DestajosTaller />}
-          {activeView === 'materiales' && <CatalogoMateriales />}
-          {activeView === 'maquinaria' && <MachineryControl />}
-          {activeView === 'reportes' && <Reportes />}
-          {activeView === 'usuarios' && perfilUsuario.rol === 'Administrador' && (
-            <ControlUsuarios usuarioActualId={usuarioActivo.uid} />
-          )}
+          <ErpDataProvider perfilUsuario={perfilUsuario}>
+            <Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center py-20 gap-3 text-gray-500 dark:text-gray-400">
+                  <div className="w-8 h-8 border-4 border-blue-600 dark:border-blue-500 border-t-transparent rounded-full animate-spin" />
+                  <span className="text-xs font-bold">Cargando módulo...</span>
+                </div>
+              }
+            >
+              {activeView === 'obras' && <Obras />}
+              {activeView === 'presupuestos' && <Presupuestos />}
+              {activeView === 'facturacion' && (
+                <FacturacionCobranza
+                  usuarioEmail={usuarioActivo?.email || undefined}
+                  esAdmin={perfilUsuario.rol === 'Administrador'}
+                />
+              )}
+              {activeView === 'almacen' && <Inventario />}
+              {activeView === 'catalogo' && <ModelosHerreria />}
+              {activeView === 'fabricacion' && <DestajosTaller />}
+              {activeView === 'materiales' && <CatalogoMateriales />}
+              {activeView === 'maquinaria' && <MachineryControl />}
+              {activeView === 'reportes' && <Reportes />}
+              {activeView === 'usuarios' && perfilUsuario.rol === 'Administrador' && (
+                <ControlUsuarios usuarioActualId={usuarioActivo.uid} />
+              )}
+            </Suspense>
+          </ErpDataProvider>
         </div>
       </main>
 

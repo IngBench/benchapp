@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 
 export interface Machine {
@@ -80,12 +80,11 @@ export const Reportes: React.FC = () => {
 
   const [errorRed, setErrorRed] = useState<string | null>(null);
 
-  // Suscripción a Firestore en tiempo real con manejo de errores
+  // Suscripción a catálogos de maquinaria en tiempo real
   useEffect(() => {
     const manejarError = (origen: string) => (err: Error) => {
       console.error(`Error escuchando ${origen} en Reportes:`, err);
       setErrorRed(`No se pudo cargar ${origen} desde la nube. Verifica tu conexión o permisos.`);
-      setLoading(false);
     };
 
     const unsubMachines = onSnapshot(
@@ -96,17 +95,6 @@ export const Reportes: React.FC = () => {
         setMachines(list);
       },
       manejarError('maquinaria_equipos')
-    );
-
-    const unsubLogs = onSnapshot(
-      collection(db, 'maquinaria_registros'),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as DailyLog));
-        setDailyLogs(list);
-        setErrorRed(null);
-        setLoading(false);
-      },
-      manejarError('maquinaria_registros')
     );
 
     const unsubLocations = onSnapshot(
@@ -129,11 +117,41 @@ export const Reportes: React.FC = () => {
 
     return () => {
       unsubMachines();
-      unsubLogs();
       unsubLocations();
       unsubOperators();
     };
   }, []);
+
+  // Consulta acotada por rango de fechas en Firestore (evita descargar todo el historial)
+  useEffect(() => {
+    setLoading(true);
+    const logsQuery =
+      fechaDesde && fechaHasta
+        ? query(
+            collection(db, 'maquinaria_registros'),
+            where('date', '>=', fechaDesde),
+            where('date', '<=', fechaHasta),
+            orderBy('date', 'desc')
+          )
+        : query(collection(db, 'maquinaria_registros'), orderBy('date', 'desc'));
+
+    const unsubLogs = onSnapshot(
+      logsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as DailyLog));
+        setDailyLogs(list);
+        setErrorRed(null);
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Error escuchando maquinaria_registros en Reportes:', err);
+        setErrorRed('No se pudieron cargar los registros de maquinaria. Verifica tu conexión o permisos.');
+        setLoading(false);
+      }
+    );
+
+    return () => unsubLogs();
+  }, [fechaDesde, fechaHasta]);
 
   // Actualizar fechas al cambiar el preset
   const aplicarPreset = (preset: PeriodoPreset) => {

@@ -1,15 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { Obra, ModeloHerreria, Material, MaterialRequerido, Presupuesto } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { Obra, ModeloHerreria, MaterialRequerido, Presupuesto } from '../types';
 
 export default function Obras() {
-  // ESTADOS CONECTADOS A FIREBASE EN TIEMPO REAL
-  const [obras, setObras] = useState<Obra[]>([]);
-  const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
-  const [materiales, setMateriales] = useState<Material[]>([]);
+  // ESTADOS COMPARTIDOS DESDE CONTEXTO ERP (evita listeners duplicados de obras/modelos/materiales)
+  const { obras, modelos, materiales, cargandoObras: cargando, errorDatos } = useErpData();
   const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
-  const [cargando, setCargando] = useState(true);
   const [errorRed, setErrorRed] = useState<string | null>(null);
   const [guardandoObra, setGuardandoObra] = useState(false);
 
@@ -35,53 +33,24 @@ export default function Obras() {
   const [tempMatCant, setTempMatCant] = useState("");
   const [tipoImpresion, setTipoImpresion] = useState<'cliente' | 'taller' | null>(null);
 
-  // VIGILANTES DE FIREBASE
   useEffect(() => {
-    const manejarError = (origen: string) => (err: Error) => {
-      console.error(`Error escuchando ${origen}:`, err);
-      setErrorRed(`No se pudo sincronizar ${origen}. Verifica tu conexión o permisos.`);
-      setCargando(false);
-    };
+    if (errorDatos) setErrorRed(errorDatos);
+  }, [errorDatos]);
 
-    const desuscribirObras = onSnapshot(
-      collection(db, 'obras'),
-      (snapshot) => {
-        const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
-        setObras(obrasData);
-        setErrorRed(null);
-        setCargando(false);
-      },
-      manejarError('obras')
-    );
-    const desuscribirModelos = onSnapshot(
-      collection(db, 'modelos'),
-      (snapshot) => {
-        const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-        setModelos(modelosData);
-      },
-      manejarError('modelos')
-    );
-    const desuscribirMateriales = onSnapshot(
-      collection(db, 'materiales'),
-      (snapshot) => {
-        const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-        setMateriales(materialesData);
-      },
-      manejarError('materiales')
-    );
+  // VIGILANTE DE FIREBASE SOLO PARA PRESUPUESTOS VINCULADOS
+  useEffect(() => {
     const desuscribirPresupuestos = onSnapshot(
       collection(db, 'presupuestos'),
       (snapshot) => {
         const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
         setPresupuestos(presupuestosData);
       },
-      manejarError('presupuestos')
+      (err) => {
+        console.error('Error escuchando presupuestos en Obras:', err);
+      }
     );
 
     return () => {
-      desuscribirObras();
-      desuscribirModelos();
-      desuscribirMateriales();
       desuscribirPresupuestos();
       if (debounceCantidadRef.current) clearTimeout(debounceCantidadRef.current);
       if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);

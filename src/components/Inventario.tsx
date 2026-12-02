@@ -1,14 +1,13 @@
-import { useState, useEffect } from 'react';
-import { collection, doc, updateDoc, onSnapshot } from 'firebase/firestore';
+import { useState } from 'react';
+import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { Obra, Material, ModeloHerreria, CompraMaterial } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { CompraMaterial } from '../types';
 import CatalogoMateriales from './CatalogoMateriales';
 
 export default function Inventario() {
-    // ESTADOS CONECTADOS A FIREBASE EN TIEMPO REAL
-    const [obras, setObras] = useState<Obra[]>([]);
-    const [materiales, setMateriales] = useState<Material[]>([]);
-    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
+    // ESTADOS COMPARTIDOS DESDE CONTEXTO ERP (evita listeners duplicados)
+    const { obras, materiales, modelos } = useErpData();
 
     const [obraActivaId, setObraActivaId] = useState<string>('');
     const [mostrarCatalogo, setMostrarCatalogo] = useState(false);
@@ -19,44 +18,6 @@ export default function Inventario() {
     const [matCompraId, setMatCompraId] = useState('');
     const [cantidadCompra, setCantidadCompra] = useState('');
     const [partidasFactura, setPartidasFactura] = useState<{ materialId: string; cantidad: number }[]>([]);
-
-    // VIGILANTES DE FIREBASE
-    useEffect(() => {
-        const onErr = (col: string) => (err: Error) => {
-            console.error(`Error escuchando ${col} en Inventario:`, err);
-        };
-
-        const desuscribirObras = onSnapshot(
-            collection(db, 'obras'),
-            (snapshot) => {
-                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
-                setObras(obrasData);
-            },
-            onErr('obras')
-        );
-        const desuscribirMateriales = onSnapshot(
-            collection(db, 'materiales'),
-            (snapshot) => {
-                const matData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-                setMateriales(matData);
-            },
-            onErr('materiales')
-        );
-        const desuscribirModelos = onSnapshot(
-            collection(db, 'modelos'),
-            (snapshot) => {
-                const modData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-                setModelos(modData);
-            },
-            onErr('modelos')
-        );
-
-        return () => {
-            desuscribirObras();
-            desuscribirMateriales();
-            desuscribirModelos();
-        };
-    }, []);
 
     const obraActiva = obras.find(o => o.id === obraActivaId);
 

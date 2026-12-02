@@ -1,14 +1,13 @@
 import { useState, useEffect, Fragment } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { ModeloHerreria, Material, Presupuesto, PartidaPresupuesto, MaterialRequerido, Obra } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { ModeloHerreria, Presupuesto, PartidaPresupuesto, MaterialRequerido } from '../types';
 
 export default function Presupuestos() {
-    // ESTADOS EN TIEMPO REAL DESDE FIREBASE
+    // ESTADOS COMPARTIDOS DESDE CONTEXTO ERP + PRESUPUESTOS EN TIEMPO REAL
     const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
-    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
-    const [materiales, setMateriales] = useState<Material[]>([]);
-    const [obras, setObras] = useState<Obra[]>([]);
+    const { modelos, materiales, obras } = useErpData();
 
     const [presupuestoActivo, setPresupuestoActivo] = useState<Presupuesto | null>(null);
 
@@ -95,13 +94,8 @@ export default function Presupuestos() {
     const [formatoImpresion, setFormatoImpresion] = useState<'presupuesto' | 'materiales'>('presupuesto');
     const [cargandoPresupuestos, setCargandoPresupuestos] = useState(true);
 
-    // VIGILANTES DE FIREBASE (Escuchan en tiempo real con manejo de errores)
+    // VIGILANTE DE FIREBASE SOLO PARA PRESUPUESTOS (modelos/materiales/obras vienen del Contexto ERP)
     useEffect(() => {
-        const onErr = (col: string) => (err: Error) => {
-            console.error(`Error escuchando ${col} en Presupuestos:`, err);
-            if (col === 'presupuestos') setCargandoPresupuestos(false);
-        };
-
         const desuscribirPresupuestos = onSnapshot(
             collection(db, 'presupuestos'),
             (snapshot) => {
@@ -109,38 +103,14 @@ export default function Presupuestos() {
                 setPresupuestos(presupuestosData);
                 setCargandoPresupuestos(false);
             },
-            onErr('presupuestos')
-        );
-        const desuscribirModelos = onSnapshot(
-            collection(db, 'modelos'),
-            (snapshot) => {
-                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-                setModelos(modelosData);
-            },
-            onErr('modelos')
-        );
-        const desuscribirMateriales = onSnapshot(
-            collection(db, 'materiales'),
-            (snapshot) => {
-                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-                setMateriales(materialesData);
-            },
-            onErr('materiales')
-        );
-        const desuscribirObras = onSnapshot(
-            collection(db, 'obras'),
-            (snapshot) => {
-                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
-                setObras(obrasData);
-            },
-            onErr('obras')
+            (err) => {
+                console.error('Error escuchando presupuestos en Presupuestos:', err);
+                setCargandoPresupuestos(false);
+            }
         );
 
         return () => {
             desuscribirPresupuestos();
-            desuscribirModelos();
-            desuscribirMateriales();
-            desuscribirObras();
         };
     }, []);
 

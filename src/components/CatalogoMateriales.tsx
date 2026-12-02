@@ -1,11 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { Material, ModeloHerreria, Presupuesto } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { Material, Presupuesto } from '../types';
 
 export default function CatalogoMateriales() {
-    const [materiales, setMateriales] = useState<Material[]>([]);
-    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
+    // MATERIALES Y MODELOS COMPARTIDOS DESDE CONTEXTO ERP (evita listeners duplicados)
+    const { materiales, modelos } = useErpData();
     const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
     const [busqueda, setBusqueda] = useState('');
     const [guardando, setGuardando] = useState(false);
@@ -21,40 +22,20 @@ export default function CatalogoMateriales() {
     const [editandoId, setEditandoId] = useState<string | null>(null);
     const [datosFila, setDatosFila] = useState({ nombre: '', longitudTramo: '6', pesoPorMetro: '' });
 
-    // Escucha en tiempo real de Firebase
+    // Escucha en tiempo real solo para presupuestos (para validar uso de perfiles antes de borrar)
     useEffect(() => {
-        const onErr = (col: string) => (err: Error) => {
-            console.error(`Error escuchando ${col} en CatalogoMateriales:`, err);
-        };
-
-        const desuscribirMateriales = onSnapshot(
-            collection(db, 'materiales'),
-            (snapshot) => {
-                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-                setMateriales(materialesData);
-            },
-            onErr('materiales')
-        );
-        const desuscribirModelos = onSnapshot(
-            collection(db, 'modelos'),
-            (snapshot) => {
-                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-                setModelos(modelosData);
-            },
-            onErr('modelos')
-        );
         const desuscribirPresupuestos = onSnapshot(
             collection(db, 'presupuestos'),
             (snapshot) => {
                 const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
                 setPresupuestos(presupuestosData);
             },
-            onErr('presupuestos')
+            (err) => {
+                console.error('Error escuchando presupuestos en CatalogoMateriales:', err);
+            }
         );
 
         return () => {
-            desuscribirMateriales();
-            desuscribirModelos();
             desuscribirPresupuestos();
         };
     }, []);
@@ -145,16 +126,48 @@ export default function CatalogoMateriales() {
         }
     };
 
-    // Comprobar si el material está en uso en algún modelo o presupuesto
+    // Precomputar índice de uso por material en O(M + P) para evitar escaneo O(N*(M+P)) en cada render
+    const mapaUsoMateriales = useMemo(() => {
+        const mapa = new Map<string, { modelos: string[]; presupuestos: string[] }>();
+        const asegurar = (id: string) => {
+            let entry = mapa.get(id);
+            if (!entry) {
+                entry = { modelos: [], presupuestos: [] };
+                mapa.set(id, entry);
+            }
+            return entry;
+        };
+
+        modelos.forEach(m => {
+            const vistos = new Set<string>();
+            m.receta?.forEach(r => {
+                if (!vistos.has(r.materialId)) {
+                    vistos.add(r.materialId);
+                    asegurar(r.materialId).modelos.push(m.nombre);
+                }
+            });
+        });
+
+        presupuestos.forEach(p => {
+            const vistos = new Set<string>();
+            p.preciosMateriales?.forEach(pm => {
+                if (!vistos.has(pm.materialId)) {
+                    vistos.add(pm.materialId);
+                    asegurar(pm.materialId).presupuestos.push(p.nombre || p.desarrollo);
+                }
+            });
+        });
+
+        return mapa;
+    }, [modelos, presupuestos]);
+
+    // Comprobar si el material está en uso en algún modelo o presupuesto (consulta O(1))
     const comprobarUsoMaterial = (materialId: string) => {
-        // En recetas de modelos
-        const modelosQueLoUsan = modelos.filter(m => m.receta?.some(r => r.materialId === materialId));
-        // En presupuestos
-        const presupuestosQueLoUsan = presupuestos.filter(p => p.preciosMateriales?.some(pm => pm.materialId === materialId));
+        const entry = mapaUsoMateriales.get(materialId);
         return {
-            enUso: modelosQueLoUsan.length > 0 || presupuestosQueLoUsan.length > 0,
-            modelos: modelosQueLoUsan.map(m => m.nombre),
-            presupuestos: presupuestosQueLoUsan.map(p => p.nombre || p.desarrollo)
+            enUso: Boolean(entry && (entry.modelos.length > 0 || entry.presupuestos.length > 0)),
+            modelos: entry?.modelos || [],
+            presupuestos: entry?.presupuestos || []
         };
     };
 

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
-import * as XLSX from 'xlsx';
 import { db } from '../firebase';
 import type { Obra } from '../types';
 
@@ -1146,8 +1145,9 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
     setCargandoImportacion(true);
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
+        const XLSX = await import('xlsx');
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array', cellDates: true });
 
@@ -1333,7 +1333,8 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   };
 
   // Descargar plantilla Excel oficial con las columnas exactas solicitadas
-  const handleDescargarPlantillaExcel = () => {
+  const handleDescargarPlantillaExcel = async () => {
+    const XLSX = await import('xlsx');
     const encabezados = [
       'Fecha factura',
       'Serie',
@@ -1420,11 +1421,13 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   };
 
   // Exportar facturas de la obra actual a Excel (.xlsx) con las 13 columnas completas
-  const handleExportarExcel = () => {
+  const handleExportarExcel = async () => {
     if (facturasDeObra.length === 0) {
       alert('No hay facturas registradas en esta obra para exportar.');
       return;
     }
+
+    const XLSX = await import('xlsx');
 
     const encabezados = [
       'Fecha factura',

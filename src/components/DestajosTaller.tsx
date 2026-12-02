@@ -1,61 +1,33 @@
 import { useState, useEffect, useRef } from 'react';
-import { collection, doc, updateDoc, onSnapshot } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { Obra, ModeloHerreria, Material } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { Obra } from '../types';
 
 export default function DestajosTaller() {
-    // OBRAS, MODELOS Y MATERIALES DESDE FIREBASE EN TIEMPO REAL
-    const [obras, setObras] = useState<Obra[]>([]);
-    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
-    const [materiales, setMateriales] = useState<Material[]>([]);
-    const [cargando, setCargando] = useState(true);
+    // OBRAS, MODELOS Y MATERIALES COMPARTIDOS DESDE CONTEXTO ERP
+    const { obras: obrasCloud, modelos, materiales, cargandoObras, errorDatos } = useErpData();
+    const [obras, setObras] = useState<Obra[]>(obrasCloud);
     const [errorRed, setErrorRed] = useState<string | null>(null);
 
     const [obraActivaId, setObraActivaId] = useState<string>('');
     const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // VIGILANTES DE FIREBASE: Sincroniza obras, modelos y materiales en tiempo real
     useEffect(() => {
-        const manejarError = (origen: string) => (err: Error) => {
-            console.error(`Error escuchando ${origen}:`, err);
-            setErrorRed(`No se pudo sincronizar ${origen} desde la nube. Verifica tu conexión o permisos.`);
-            setCargando(false);
-        };
+        setObras(obrasCloud);
+    }, [obrasCloud]);
 
-        const desuscribirObras = onSnapshot(
-            collection(db, 'obras'),
-            (snapshot) => {
-                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
-                setObras(obrasData);
-                setErrorRed(null);
-                setCargando(false);
-            },
-            manejarError('obras')
-        );
-        const desuscribirModelos = onSnapshot(
-            collection(db, 'modelos'),
-            (snapshot) => {
-                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-                setModelos(modelosData);
-            },
-            manejarError('modelos')
-        );
-        const desuscribirMateriales = onSnapshot(
-            collection(db, 'materiales'),
-            (snapshot) => {
-                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-                setMateriales(materialesData);
-            },
-            manejarError('materiales')
-        );
+    useEffect(() => {
+        if (errorDatos) setErrorRed(errorDatos);
+    }, [errorDatos]);
 
+    useEffect(() => {
         return () => {
-            desuscribirObras();
-            desuscribirModelos();
-            desuscribirMateriales();
             if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
         };
     }, []);
+
+    const cargando = cargandoObras;
 
     const obraActiva = obras.find(o => o.id === obraActivaId);
 

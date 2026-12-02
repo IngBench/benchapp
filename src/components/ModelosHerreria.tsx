@@ -1,12 +1,12 @@
-import { useState, useEffect } from 'react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { useState } from 'react';
+import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { Material, ModeloHerreria, MaterialRequerido } from '../types';
+import { useErpData } from '../context/ErpDataContext';
+import type { ModeloHerreria, MaterialRequerido } from '../types';
 
 export default function ModelosHerreria() {
-    // MATERIALES Y MODELOS CONECTADOS A FIREBASE EN TIEMPO REAL
-    const [materiales, setMateriales] = useState<Material[]>([]);
-    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
+    // MATERIALES Y MODELOS COMPARTIDOS DESDE CONTEXTO ERP (evita listeners duplicados)
+    const { materiales, modelos } = useErpData();
 
     const [nombre, setNombre] = useState('');
     const [receta, setReceta] = useState<MaterialRequerido[]>([]);
@@ -15,34 +15,6 @@ export default function ModelosHerreria() {
 
     // Estado para controlar la edición
     const [editandoId, setEditandoId] = useState<string | null>(null);
-
-    // VIGILANTES DE FIREBASE
-    useEffect(() => {
-        const onErr = (col: string) => (err: Error) => {
-            console.error(`Error escuchando ${col} en ModelosHerreria:`, err);
-        };
-
-        const desuscribirModelos = onSnapshot(
-            collection(db, 'modelos'),
-            (snapshot) => {
-                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
-                setModelos(modelosData);
-            },
-            onErr('modelos')
-        );
-        const desuscribirMateriales = onSnapshot(
-            collection(db, 'materiales'),
-            (snapshot) => {
-                const matData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
-                setMateriales(matData);
-            },
-            onErr('materiales')
-        );
-        return () => {
-            desuscribirModelos();
-            desuscribirMateriales();
-        };
-    }, []);
 
     const agregarMaterial = () => {
         if (!matId || !cantidad) return;
