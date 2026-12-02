@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { 
   onAuthStateChanged, 
   signOut, 
@@ -7,7 +7,7 @@ import {
   EmailAuthProvider,
   reauthenticateWithCredential 
 } from 'firebase/auth';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import Login from './components/Login';
 
@@ -21,7 +21,35 @@ import ControlUsuarios from './components/ControlUsuarios';
 import MachineryControl from './components/MachineryControl';
 import Reportes from './components/Reportes';
 import FacturacionCobranza from './components/FacturacionCobranza';
-import { PERMISOS_ADMIN, type UsuarioERP, type ModuloApp } from './types';
+import { type UsuarioERP, type ModuloApp } from './types';
+
+const SENSITIVE_STORAGE_KEYS = [
+  'invoices_db',
+  'obras',
+  'bench_obras',
+  'machinery_daily_records',
+  'bench_machinery_daily_logs',
+  'machinery_list',
+  'bench_machinery_machines',
+  'bench_machinery_operators',
+  'bench_machinery_locations',
+  'bench_machinery_maintenance',
+  'bench_modelos',
+  'bench_materiales',
+];
+
+const MENU_COMPLETO: { id: ModuloApp; label: string; icon: string }[] = [
+  { id: 'obras', label: 'Obras y Contratos', icon: '🏗️' },
+  { id: 'presupuestos', label: 'Presupuestos (Cotizador)', icon: '📝' },
+  { id: 'facturacion', label: 'Facturación y Cobranza', icon: '💼' },
+  { id: 'almacen', label: 'Almacén y Compras', icon: '📦' },
+  { id: 'fabricacion', label: 'Taller y Destajos', icon: '👨‍🏭' },
+  { id: 'catalogo', label: 'Modelos de Herrería', icon: '📐' },
+  { id: 'materiales', label: 'Catálogo de Materiales', icon: '🔩' },
+  { id: 'maquinaria', label: 'Control de Maquinaria', icon: '🚜' },
+  { id: 'reportes', label: 'Reportes y Analítica', icon: '📊' },
+  { id: 'usuarios', label: 'Control de Usuarios', icon: '👥' },
+];
 
 export default function App() {
   const [activeView, setActiveView] = useState<ModuloApp>('obras');
@@ -84,8 +112,8 @@ export default function App() {
       setErrorPass('Por favor ingresa tu contraseña actual.');
       return;
     }
-    if (passNueva.length < 6) {
-      setErrorPass('La nueva contraseña debe contener al menos 6 caracteres.');
+    if (passNueva.length < 8) {
+      setErrorPass('La nueva contraseña debe contener al menos 8 caracteres.');
       return;
     }
     if (passNueva !== passConfirmar) {
@@ -131,6 +159,7 @@ export default function App() {
   // ============================================================================
   const [usuarioActivo, setUsuarioActivo] = useState<User | null>(null);
   const [perfilUsuario, setPerfilUsuario] = useState<UsuarioERP | null>(null);
+  const [errorPerfil, setErrorPerfil] = useState<'sin_perfil' | 'error_red' | null>(null);
   const [cargando, setCargando] = useState(true);
 
   // Efecto que vigila la sesión en Firebase Authentication
@@ -139,75 +168,62 @@ export default function App() {
       setUsuarioActivo(usuario);
       if (!usuario) {
         setPerfilUsuario(null);
+        setErrorPerfil(null);
         setCargando(false);
+      } else {
+        setCargando(true);
       }
     });
     return () => desuscribir();
   }, []);
 
-  // Efecto que vigila el perfil y permisos del usuario en Firestore 'usuarios'
+  // Efecto que vigila el perfil y permisos del usuario en Firestore 'usuarios' (FAIL-CLOSED)
   useEffect(() => {
     if (!usuarioActivo) return;
 
     const userDocRef = doc(db, 'usuarios', usuarioActivo.uid);
-    const desuscribirPerfil = onSnapshot(userDocRef, async (snapshot) => {
-      if (snapshot.exists()) {
-        setPerfilUsuario({ id: snapshot.id, ...snapshot.data() } as UsuarioERP);
-      } else {
-        // Auto-aprovisionar como Administrador principal al usuario inicial
-        const autoAdmin: UsuarioERP = {
-          id: usuarioActivo.uid,
-          email: usuarioActivo.email || '',
-          nombre: usuarioActivo.displayName || usuarioActivo.email?.split('@')[0] || 'Administrador',
-          rol: 'Administrador',
-          activo: true,
-          permisos: PERMISOS_ADMIN,
-          fechaCreacion: new Date().toLocaleDateString('es-MX', {
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric'
-          })
-        };
-
-        try {
-          await setDoc(userDocRef, autoAdmin);
-          setPerfilUsuario(autoAdmin);
-        } catch (err) {
-          console.error('Error al aprovisionar usuario administrador:', err);
+    const desuscribirPerfil = onSnapshot(
+      userDocRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          setPerfilUsuario({ id: snapshot.id, ...snapshot.data() } as UsuarioERP);
+          setErrorPerfil(null);
+        } else {
+          // Seguridad: NUNCA auto-aprovisionar como Administrador
+          setPerfilUsuario(null);
+          setErrorPerfil('sin_perfil');
         }
+        setCargando(false);
+      },
+      (error) => {
+        console.error('Error al escuchar el perfil del usuario:', error);
+        setPerfilUsuario(null);
+        setErrorPerfil('error_red');
+        setCargando(false);
       }
-      setCargando(false);
-    }, (error) => {
-      console.error('Error al escuchar el perfil del usuario:', error);
-      setCargando(false);
-    });
+    );
 
     return () => desuscribirPerfil();
   }, [usuarioActivo]);
 
   const cerrarSesion = () => {
+    // Limpiar cachés locales sensibles al cerrar sesión (conserva bench_theme)
+    try {
+      SENSITIVE_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
     signOut(auth);
   };
 
-  // Catálogo completo de navegación con iconos
-  const menuCompleto: { id: ModuloApp; label: string; icon: string }[] = [
-    { id: 'obras', label: 'Obras y Contratos', icon: '🏗️' },
-    { id: 'presupuestos', label: 'Presupuestos (Cotizador)', icon: '📝' },
-    { id: 'facturacion', label: 'Facturación y Cobranza', icon: '💼' },
-    { id: 'almacen', label: 'Almacén y Compras', icon: '📦' },
-    { id: 'fabricacion', label: 'Taller y Destajos', icon: '👨‍🏭' },
-    { id: 'catalogo', label: 'Modelos de Herrería', icon: '📐' },
-    { id: 'materiales', label: 'Catálogo de Materiales', icon: '🔩' },
-    { id: 'maquinaria', label: 'Control de Maquinaria', icon: '🚜' },
-    { id: 'reportes', label: 'Reportes y Analítica', icon: '📊' },
-    { id: 'usuarios', label: 'Control de Usuarios', icon: '👥' },
-  ];
-
-  // Filtrar módulos autorizados según los permisos del usuario
-  const modulosAutorizados = menuCompleto.filter(item => {
-    if (!perfilUsuario || perfilUsuario.rol === 'Administrador') return true;
-    return perfilUsuario.permisos?.[item.id] === true;
-  });
+  // Filtrar módulos autorizados según los permisos del usuario (FAIL-CLOSED)
+  const modulosAutorizados = useMemo(() => {
+    if (!perfilUsuario || !perfilUsuario.activo) return [];
+    return MENU_COMPLETO.filter(item => {
+      if (perfilUsuario.rol === 'Administrador') return true;
+      return perfilUsuario.permisos?.[item.id] === true;
+    });
+  }, [perfilUsuario]);
 
   // Redirigir si la vista activa no está permitida para este usuario
   useEffect(() => {
@@ -236,8 +252,43 @@ export default function App() {
     return <Login />;
   }
 
-  // 3. Si el usuario fue desactivado por el administrador, denegamos el acceso
-  if (perfilUsuario && !perfilUsuario.activo) {
+  // 3. Si el usuario no tiene perfil asignado o falló la verificación (Fail-Closed)
+  if (!perfilUsuario) {
+    return (
+      <div className="min-h-screen bg-gray-100 dark:bg-gray-950 flex items-center justify-center p-4 transition-colors">
+        <div className="bg-white dark:bg-gray-900 p-8 rounded-2xl shadow-xl max-w-md w-full text-center border-t-4 border-amber-500 border-x border-b border-gray-200 dark:border-gray-800">
+          <div className="w-16 h-16 bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 rounded-full flex items-center justify-center text-3xl mx-auto mb-4 font-black">
+            🔒
+          </div>
+          <h2 className="text-xl font-black text-gray-900 dark:text-white mb-2">
+            {errorPerfil === 'error_red' ? 'Error al Verificar Permisos' : 'Acceso Pendiente de Autorización'}
+          </h2>
+          <p className="text-xs text-gray-600 dark:text-gray-400 mb-4 leading-relaxed">
+            {errorPerfil === 'error_red'
+              ? 'No fue posible validar tu perfil de usuario con el servidor. Verifica tu conexión a internet o contacta al administrador.'
+              : 'Tu cuenta está autenticada, pero aún no tiene un perfil y permisos asignados en el ERP. Solicita al administrador que vincule tu cuenta.'}
+          </p>
+          <div className="bg-gray-50 dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-xl p-3 mb-5 text-left text-[11px] space-y-1">
+            <div className="text-gray-500 dark:text-gray-400">
+              <strong className="text-gray-800 dark:text-gray-200">Correo:</strong> {usuarioActivo.email}
+            </div>
+            <div className="text-gray-500 dark:text-gray-400 break-all">
+              <strong className="text-gray-800 dark:text-gray-200">UID:</strong> <code className="select-all">{usuarioActivo.uid}</code>
+            </div>
+          </div>
+          <button
+            onClick={cerrarSesion}
+            className="w-full bg-gray-900 dark:bg-gray-800 hover:bg-gray-800 dark:hover:bg-gray-700 text-white font-bold py-2.5 rounded-xl text-xs transition-colors shadow-sm cursor-pointer"
+          >
+            Cerrar Sesión
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. Si el usuario fue desactivado por el administrador, denegamos el acceso
+  if (!perfilUsuario.activo) {
     return (
       <div className="min-h-screen bg-gray-100 dark:bg-gray-950 flex items-center justify-center p-4 transition-colors">
         <div className="bg-white dark:bg-gray-900 p-8 rounded-2xl shadow-xl max-w-md w-full text-center border-t-4 border-red-500 border-x border-b border-gray-200 dark:border-gray-800">
@@ -259,8 +310,8 @@ export default function App() {
     );
   }
 
-  // 4. Si el usuario está autorizado y activo, renderizamos el ERP con soporte móvil y desktop
-  const moduloActual = menuCompleto.find(m => m.id === activeView);
+  // 5. Si el usuario está autorizado y activo, renderizamos el ERP con soporte móvil y desktop
+  const moduloActual = MENU_COMPLETO.find(m => m.id === activeView);
 
   return (
     <div className="flex flex-col md:flex-row h-screen bg-gray-100 dark:bg-gray-950 text-gray-900 dark:text-gray-100 font-sans print:h-auto print:block print:bg-white overflow-hidden transition-colors">
@@ -452,14 +503,21 @@ export default function App() {
         <div className="max-w-7xl mx-auto w-full print:max-w-none print:m-0 print:p-0 print:w-full">
           {activeView === 'obras' && <Obras />}
           {activeView === 'presupuestos' && <Presupuestos />}
-          {activeView === 'facturacion' && <FacturacionCobranza usuarioEmail={usuarioActivo?.email || undefined} />}
+          {activeView === 'facturacion' && (
+            <FacturacionCobranza
+              usuarioEmail={usuarioActivo?.email || undefined}
+              esAdmin={perfilUsuario.rol === 'Administrador'}
+            />
+          )}
           {activeView === 'almacen' && <Inventario />}
           {activeView === 'catalogo' && <ModelosHerreria />}
           {activeView === 'fabricacion' && <DestajosTaller />}
           {activeView === 'materiales' && <CatalogoMateriales />}
           {activeView === 'maquinaria' && <MachineryControl />}
           {activeView === 'reportes' && <Reportes />}
-          {activeView === 'usuarios' && <ControlUsuarios usuarioActualId={usuarioActivo.uid} />}
+          {activeView === 'usuarios' && perfilUsuario.rol === 'Administrador' && (
+            <ControlUsuarios usuarioActualId={usuarioActivo.uid} />
+          )}
         </div>
       </main>
 

@@ -1,0 +1,141 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // FUNCIONES AUXILIARES DE AUTENTICACIÓN Y RBAC (BENCH APP V3)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/usuarios/$(request.auth.uid);
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function userData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveUser() {
+      return userExists() && userData().activo == true;
+    }
+
+    function isAdmin() {
+      return isActiveUser() && userData().rol == 'Administrador';
+    }
+
+    function hasPerm(modulo) {
+      return isAdmin() || (isActiveUser() && userData().permisos.get(modulo, false) == true);
+    }
+
+    // =========================================================================
+    // USUARIOS Y PERMISOS
+    // - Cada usuario autenticado solo puede leer su propio perfil (para cargar sesión).
+    // - Solo un Administrador activo puede listar, crear, editar o eliminar usuarios.
+    // - Impide auto-escalación de privilegios (rol/permisos/activo) desde cliente.
+    // =========================================================================
+    match /usuarios/{userId} {
+      allow read: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin() && request.auth.uid != userId;
+    }
+
+    // =========================================================================
+    // OBRAS Y CONTRATOS
+    // =========================================================================
+    match /obras/{obraId} {
+      allow read: if hasPerm('obras')
+                  || hasPerm('almacen')
+                  || hasPerm('fabricacion')
+                  || hasPerm('presupuestos')
+                  || hasPerm('facturacion')
+                  || hasPerm('reportes');
+      allow create, update: if hasPerm('obras')
+                            || hasPerm('almacen')
+                            || hasPerm('fabricacion')
+                            || hasPerm('facturacion');
+      allow delete: if isAdmin() || hasPerm('obras');
+    }
+
+    // =========================================================================
+    // PRESUPUESTOS (COTIZADOR)
+    // =========================================================================
+    match /presupuestos/{presupuestoId} {
+      allow read: if hasPerm('presupuestos') || hasPerm('obras') || hasPerm('materiales');
+      allow create, update, delete: if hasPerm('presupuestos');
+    }
+
+    // =========================================================================
+    // CATÁLOGO DE MATERIALES
+    // =========================================================================
+    match /materiales/{materialId} {
+      allow read: if hasPerm('materiales')
+                  || hasPerm('catalogo')
+                  || hasPerm('almacen')
+                  || hasPerm('obras')
+                  || hasPerm('presupuestos')
+                  || hasPerm('fabricacion');
+      allow create, update, delete: if hasPerm('materiales');
+    }
+
+    // =========================================================================
+    // MODELOS DE HERRERÍA
+    // =========================================================================
+    match /modelos/{modeloId} {
+      allow read: if hasPerm('catalogo')
+                  || hasPerm('materiales')
+                  || hasPerm('almacen')
+                  || hasPerm('obras')
+                  || hasPerm('presupuestos')
+                  || hasPerm('fabricacion');
+      allow create, update: if hasPerm('catalogo') || hasPerm('obras') || hasPerm('presupuestos');
+      allow delete: if hasPerm('catalogo');
+    }
+
+    // =========================================================================
+    // FACTURACIÓN Y COBRANZA
+    // =========================================================================
+    match /facturas_cobranza/{facturaId} {
+      allow read, create, update, delete: if hasPerm('facturacion');
+    }
+
+    // =========================================================================
+    // CONTROL DE MAQUINARIA Y REPORTES
+    // =========================================================================
+    match /maquinaria_equipos/{docId} {
+      allow read: if hasPerm('maquinaria') || hasPerm('reportes') || hasPerm('facturacion');
+      allow create, update, delete: if hasPerm('maquinaria');
+    }
+
+    match /maquinaria_registros/{docId} {
+      allow read: if hasPerm('maquinaria') || hasPerm('reportes') || hasPerm('facturacion');
+      allow create, update, delete: if hasPerm('maquinaria');
+    }
+
+    match /maquinaria_operadores/{docId} {
+      allow read: if hasPerm('maquinaria') || hasPerm('reportes');
+      allow create, update, delete: if hasPerm('maquinaria');
+    }
+
+    match /maquinaria_ubicaciones/{docId} {
+      allow read: if hasPerm('maquinaria') || hasPerm('reportes');
+      allow create, update, delete: if hasPerm('maquinaria');
+    }
+
+    match /maquinaria_mantenimientos/{docId} {
+      allow read, create, update, delete: if hasPerm('maquinaria');
+    }
+
+    // =========================================================================
+    // DENEGACIÓN POR DEFECTO PARA CUALQUIER OTRA COLECCIÓN
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

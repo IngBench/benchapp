@@ -50,16 +50,19 @@ export default function Login() {
     try {
       await sendPasswordResetEmail(auth, correo.trim());
       setMensajeExito(
-        `Se ha enviado un correo con instrucciones para restablecer tu contraseña a "${correo.trim()}". Por favor revisa tu bandeja de entrada o carpeta de spam.`
+        `Si existe una cuenta registrada para "${correo.trim()}", recibirás un correo con instrucciones para restablecer tu contraseña. Revisa tu bandeja de entrada o carpeta de spam.`
       );
     } catch (err: any) {
       console.error('Error enviando recuperación:', err);
       if (err.code === 'auth/user-not-found') {
-        setError('No existe ninguna cuenta registrada con este correo electrónico.');
+        // Evitar enumeración de cuentas: mismo mensaje genérico
+        setMensajeExito(
+          `Si existe una cuenta registrada para "${correo.trim()}", recibirás un correo con instrucciones para restablecer tu contraseña. Revisa tu bandeja de entrada o carpeta de spam.`
+        );
       } else if (err.code === 'auth/invalid-email') {
         setError('El formato del correo electrónico no es válido.');
       } else {
-        setError('Ocurrió un error al enviar el correo. Intenta nuevamente.');
+        setError('Ocurrió un error al procesar la solicitud. Intenta nuevamente.');
       }
     } finally {
       setCargando(false);

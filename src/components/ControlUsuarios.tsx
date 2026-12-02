@@ -72,6 +72,7 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                 return {
                     obras: false,
                     presupuestos: true,
+                    facturacion: false,
                     almacen: false,
                     fabricacion: false,
                     catalogo: true,
@@ -84,6 +85,7 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                 return {
                     obras: true,
                     presupuestos: false,
+                    facturacion: false,
                     almacen: true,
                     fabricacion: false,
                     catalogo: false,
@@ -96,6 +98,7 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                 return {
                     obras: false,
                     presupuestos: false,
+                    facturacion: false,
                     almacen: true,
                     fabricacion: true,
                     catalogo: true,
@@ -187,10 +190,10 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
             return;
         }
 
-        if (confirm(`¿Estás seguro de que deseas eliminar permanentemente a "${usuario.nombre}" (${usuario.email})? Perderá todos sus accesos al sistema.`)) {
+        if (confirm(`¿Estás seguro de que deseas eliminar permanentemente a "${usuario.nombre}" (${usuario.email})?\n\nPerderá de inmediato todo acceso al ERP. (Opcional: si deseas liberar el correo, bórralo también en Firebase Console > Authentication).`)) {
             try {
                 await deleteDoc(doc(db, 'usuarios', usuario.id));
-                alert('Usuario eliminado del sistema correctamente.');
+                alert('Usuario eliminado del ERP correctamente. Sus accesos han sido revocados.');
             } catch (error) {
                 console.error('Error al eliminar usuario:', error);
                 alert('No se pudo eliminar el usuario de la base de datos.');
@@ -216,8 +219,8 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
             return;
         }
 
-        if (nuevoPassword.length < 6) {
-            setErrorFormulario('La contraseña debe tener un mínimo de 6 caracteres.');
+        if (nuevoPassword.length < 8) {
+            setErrorFormulario('La contraseña debe tener un mínimo de 8 caracteres.');
             return;
         }
 
@@ -226,15 +229,17 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
         try {
             let uidFinal = '';
 
-            // 1. Intentar registrar en Firebase Authentication usando secondary app
+            // 1. Registrar en Firebase Authentication usando secondary app
             try {
                 const userAuth = await registrarNuevoUsuarioAuth(emailTrim, nuevoPassword);
                 uidFinal = userAuth.uid;
             } catch (authError: any) {
                 if (authError.code === 'auth/email-already-in-use') {
-                    // Si el correo ya existía en Auth, usamos un ID generado o su ID existente
-                    uidFinal = `usr_${Date.now()}`;
-                    console.warn('El correo ya existe en Firebase Auth, vinculando a la base de usuarios...');
+                    setGuardando(false);
+                    setErrorFormulario(
+                        'Este correo ya existe en Firebase Authentication. Por seguridad no se crea un ID temporal. Elimina la cuenta previa en Firebase Console > Authentication > Users o solicita al usuario su UID real para vincularlo.'
+                    );
+                    return;
                 } else {
                     throw authError;
                 }

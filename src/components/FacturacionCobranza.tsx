@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
 import * as XLSX from 'xlsx';
-import { auth, db } from '../firebase';
+import { db } from '../firebase';
 import type { Obra } from '../types';
 
 // ============================================================================
@@ -486,34 +485,15 @@ const DEFAULT_MACHINERY_RECORDS: MachineryDailyRecord[] = [
 
 export interface FacturacionCobranzaProps {
   usuarioEmail?: string;
+  esAdmin?: boolean;
 }
 
 // ============================================================================
 // COMPONENTE PRINCIPAL
 // ============================================================================
-export default function FacturacionCobranza({ usuarioEmail }: FacturacionCobranzaProps = {}) {
-  // Administrador maestro exclusivo para funciones críticas (Borrar Todo)
-  const ADMIN_MAESTRO_EMAIL = 'jrodolforubalcava@gmail.com';
-  const [currentUserEmail, setCurrentUserEmail] = useState<string>(
-    () => (usuarioEmail || auth.currentUser?.email || '').trim().toLowerCase()
-  );
-
-  useEffect(() => {
-    if (usuarioEmail) {
-      setCurrentUserEmail(usuarioEmail.trim().toLowerCase());
-    }
-    const unsub = onAuthStateChanged(auth, (user) => {
-      if (user?.email) {
-        setCurrentUserEmail(user.email.trim().toLowerCase());
-      }
-    });
-    return () => unsub();
-  }, [usuarioEmail]);
-
-  const esAdminMaestro = useMemo(() => {
-    const email = (currentUserEmail || '').trim().toLowerCase();
-    return email === ADMIN_MAESTRO_EMAIL.toLowerCase();
-  }, [currentUserEmail]);
+export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobranzaProps = {}) {
+  // Solo usuarios con rol Administrador pueden ejecutar acciones destructivas masivas
+  const esAdminMaestro = Boolean(esAdmin);
   // --------------------------------------------------------------------------
   // 1. CARGA Y PERSISTENCIA DE OBRAS
   // --------------------------------------------------------------------------
@@ -1549,10 +1529,10 @@ export default function FacturacionCobranza({ usuarioEmail }: FacturacionCobranz
     }
   };
 
-  // Eliminar todas las facturas de la obra actual (Exclusivo Administrador Maestro)
+  // Eliminar todas las facturas de la obra actual (Exclusivo Administrador)
   const handleEliminarTodasFacturasObra = () => {
     if (!esAdminMaestro) {
-      alert('Acción restringida. Solo el usuario administrador maestro (jrodolforubalcava@gmail.com) puede eliminar todas las facturas.');
+      alert('Acción restringida. Solo un Administrador del sistema puede eliminar todas las facturas.');
       return;
     }
     const cant = facturasDeObra.length;

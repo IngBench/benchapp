@@ -22,4 +22,18 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Respaldos locales
 RESPALDO_*
+Respaldo*
+
+# Variables de entorno y credenciales privadas
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*serviceAccount*.json
+*service-account*.json
+firebase-debug.log*
+firestore-debug.log*
