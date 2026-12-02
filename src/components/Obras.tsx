@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, deleteField } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
+import { compressImageToBase64 } from '../utils/imageCompressor';
+import { getErrorMessage } from '../utils/errors';
 import type { Obra, ModeloHerreria, MaterialRequerido, Presupuesto } from '../types';
 
 export default function Obras() {
@@ -32,6 +34,12 @@ export default function Obras() {
   const [tempMatId, setTempMatId] = useState("");
   const [tempMatCant, setTempMatCant] = useState("");
   const [tipoImpresion, setTipoImpresion] = useState<'cliente' | 'taller' | null>(null);
+
+  // Acordeón de desglose, carga de imagen y lightbox
+  const [expandedElementoId, setExpandedElementoId] = useState<string | null>(null);
+  const [subiendoImagenModeloId, setSubiendoImagenModeloId] = useState<string | null>(null);
+  const [errorImagenModelo, setErrorImagenModelo] = useState<{ modeloId: string; mensaje: string } | null>(null);
+  const [imagenLightbox, setImagenLightbox] = useState<{ src: string; titulo: string } | null>(null);
 
   useEffect(() => {
     if (errorDatos) setErrorRed(errorDatos);
@@ -275,6 +283,68 @@ export default function Obras() {
     return costoUnitario * cantidad;
   };
 
+  // Explosión de materiales por modelo y cantidad de obra
+  const obtenerDesgloseMateriales = (modelo: ModeloHerreria | undefined, cantidadElemento: number) => {
+    const filas = (modelo?.receta || []).map((req, idx) => {
+      const mat = materiales.find(m => m.id === req.materialId);
+      const longitudTramo = mat?.longitudTramo && mat.longitudTramo > 0 ? mat.longitudTramo : 6;
+      const metrosPorPieza = Number(req.cantidadMetros) || 0;
+      const totalMetros = metrosPorPieza * cantidadElemento;
+      const tramosRequeridos = totalMetros / longitudTramo;
+      const pesoKg = totalMetros * (mat?.pesoPorMetro || 0);
+      return {
+        key: `${req.materialId}-${idx}`,
+        nombre: mat?.nombre || 'Perfil sin catálogo',
+        metrosPorPieza,
+        totalMetros,
+        longitudTramo,
+        tramosRequeridos,
+        pesoKg,
+      };
+    });
+
+    const totalMetrosObra = filas.reduce((acc, f) => acc + f.totalMetros, 0);
+    const totalPesoKg = filas.reduce((acc, f) => acc + f.pesoKg, 0);
+    return { filas, totalMetrosObra, totalPesoKg };
+  };
+
+  // Subir o cambiar imagen comprimida Base64 en la colección 'modelos'
+  const manejarSubirImagenModelo = async (modeloId: string, file: File | undefined) => {
+    if (!file) return;
+    setErrorImagenModelo(null);
+    setSubiendoImagenModeloId(modeloId);
+    try {
+      const imagenBase64 = await compressImageToBase64(file);
+      await updateDoc(doc(db, 'modelos', modeloId), { imagenBase64 });
+    } catch (err: unknown) {
+      console.error('Error al subir imagen del modelo:', err);
+      setErrorImagenModelo({
+        modeloId,
+        mensaje: getErrorMessage(err, 'No se pudo procesar o guardar la imagen del modelo.'),
+      });
+    } finally {
+      setSubiendoImagenModeloId(null);
+    }
+  };
+
+  // Eliminar imagen de un modelo en Firestore
+  const manejarEliminarImagenModelo = async (modeloId: string, nombreModelo: string) => {
+    if (!confirm(`¿Deseas eliminar la imagen del modelo "${nombreModelo}"?`)) return;
+    setErrorImagenModelo(null);
+    setSubiendoImagenModeloId(modeloId);
+    try {
+      await updateDoc(doc(db, 'modelos', modeloId), { imagenBase64: deleteField() });
+    } catch (err: unknown) {
+      console.error('Error al eliminar imagen del modelo:', err);
+      setErrorImagenModelo({
+        modeloId,
+        mensaje: getErrorMessage(err, 'No se pudo eliminar la imagen del modelo.'),
+      });
+    } finally {
+      setSubiendoImagenModeloId(null);
+    }
+  };
+
   // VISTA DE DETALLE DE LA OBRA ACTIVA
   if (obraActiva) {
     const granTotalAcero = (obraActiva.elementos || []).reduce(
@@ -332,24 +402,79 @@ export default function Obras() {
                 <div><p><strong>Obra:</strong> {obraActiva.nombre}</p><p><strong>Residente Autoriza:</strong> {obraActiva.residente || 'N/D'}</p></div>
                 <div><p><strong>Contrato interno:</strong> {obraActiva.contrato || 'N/D'}</p><p><strong>Periodo:</strong> {obraActiva.fechaInicio} al {obraActiva.fechaFin}</p></div>
               </div>
-              <table className="w-full text-left text-sm mb-6 border border-gray-300">
-                <thead className="bg-gray-100 border-b border-gray-300">
-                  <tr><th className="p-2">Cant.</th><th className="p-2">Elemento a Fabricar</th><th className="p-2 text-right">Destajo a Pagar (1:1)</th></tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {obraActiva.elementos?.map(el => {
-                    const mod = modelos.find(m => m.id === el.modeloId);
-                    const destajoPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
-                    return (
-                      <tr key={el.id}>
-                        <td className="p-3 font-bold border-r border-gray-300">{el.cantidad} pza</td>
-                        <td className="p-3 font-medium border-r border-gray-300">{mod?.nombre}</td>
-                        <td className="p-3 text-right font-bold text-gray-800">${destajoPartida.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="space-y-5 mb-6">
+                {obraActiva.elementos?.map(el => {
+                  const mod = modelos.find(m => m.id === el.modeloId);
+                  const destajoPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
+                  const { filas, totalMetrosObra, totalPesoKg } = obtenerDesgloseMateriales(mod, el.cantidad);
+                  return (
+                    <div key={el.id} className="border border-gray-400 rounded break-inside-avoid">
+                      <div className="bg-gray-100 px-3 py-2 border-b border-gray-400 flex justify-between items-center text-sm">
+                        <div className="flex items-center gap-3">
+                          <span className="font-black bg-gray-800 text-white px-2 py-0.5 rounded text-xs">{el.cantidad} pza</span>
+                          <span className="font-bold text-gray-900">{mod?.nombre || 'Modelo sin nombre'}</span>
+                        </div>
+                        <span className="font-bold text-gray-900">
+                          Destajo (1:1): ${destajoPartida.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                      <div className="p-3 flex gap-4 items-start">
+                        {mod?.imagenBase64 && (
+                          <div className="w-32 flex-shrink-0 border border-gray-300 rounded p-1 bg-white">
+                            <img
+                              src={mod.imagenBase64}
+                              alt={mod.nombre}
+                              className="w-full h-28 object-contain"
+                            />
+                          </div>
+                        )}
+                        <div className="flex-1">
+                          <table className="w-full text-left text-xs border-collapse border border-gray-300">
+                            <thead className="bg-gray-50">
+                              <tr>
+                                <th className="p-1.5 border border-gray-300 font-bold">Material</th>
+                                <th className="p-1.5 border border-gray-300 text-right font-bold">m / pza</th>
+                                <th className="p-1.5 border border-gray-300 text-right font-bold">Total obra (m)</th>
+                                <th className="p-1.5 border border-gray-300 text-right font-bold">Tramos</th>
+                                <th className="p-1.5 border border-gray-300 text-right font-bold">Peso (kg)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filas.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="p-2 text-center text-gray-500 italic border border-gray-300">
+                                    Sin receta de materiales registrada.
+                                  </td>
+                                </tr>
+                              ) : (
+                                filas.map(f => (
+                                  <tr key={f.key}>
+                                    <td className="p-1.5 border border-gray-300 font-medium">{f.nombre}</td>
+                                    <td className="p-1.5 border border-gray-300 text-right">{f.metrosPorPieza.toFixed(2)}</td>
+                                    <td className="p-1.5 border border-gray-300 text-right font-semibold">{f.totalMetros.toFixed(2)}</td>
+                                    <td className="p-1.5 border border-gray-300 text-right">{f.tramosRequeridos.toFixed(2)}</td>
+                                    <td className="p-1.5 border border-gray-300 text-right">{f.pesoKg.toFixed(2)}</td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                            {filas.length > 0 && (
+                              <tfoot className="bg-gray-100 font-bold">
+                                <tr>
+                                  <td colSpan={2} className="p-1.5 border border-gray-300 text-right">Totales:</td>
+                                  <td className="p-1.5 border border-gray-300 text-right">{totalMetrosObra.toFixed(2)} m</td>
+                                  <td className="p-1.5 border border-gray-300"></td>
+                                  <td className="p-1.5 border border-gray-300 text-right">{totalPesoKg.toFixed(2)} kg</td>
+                                </tr>
+                              </tfoot>
+                            )}
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
               <div className="flex justify-between mt-8 items-end">
                 <div className="w-1/3 text-center border-t border-gray-400 pt-2"><p className="text-sm font-bold">Firma Residente</p></div>
                 <div className="w-1/3 text-center border-t border-gray-400 pt-2"><p className="text-sm font-bold">Firma Maestro Herrero</p></div>
@@ -475,26 +600,213 @@ export default function Obras() {
                 <button onClick={agregarElementoAObra} className="bg-blue-600 text-white font-bold py-2 px-4 rounded text-xs hover:bg-blue-700 shadow">Añadir a Obra</button>
               </div>
 
-              <ul className="divide-y divide-gray-200 bg-white border rounded-lg shadow-sm">
+              <div className="space-y-2.5">
                 {(!obraActiva.elementos || obraActiva.elementos.length === 0) && (
-                  <li className="p-4 text-xs text-gray-400 text-center italic">Sin partidas asignadas aún</li>
+                  <div className="p-4 text-xs text-gray-400 dark:text-gray-500 text-center italic bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg">
+                    Sin partidas asignadas aún
+                  </div>
                 )}
                 {obraActiva.elementos?.map(el => {
                   const mod = modelos.find(m => m.id === el.modeloId);
+                  const estaExpandido = expandedElementoId === el.id;
+                  const subiendoEstaImagen = Boolean(mod && subiendoImagenModeloId === mod.id);
+                  const errorEstaImagen = mod && errorImagenModelo?.modeloId === mod.id ? errorImagenModelo.mensaje : null;
+                  const { filas, totalMetrosObra, totalPesoKg } = obtenerDesgloseMateriales(mod, el.cantidad);
+
                   return (
-                    <li key={el.id} className="p-3 text-xs text-gray-700 flex justify-between items-center hover:bg-gray-50">
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center border border-blue-300 rounded bg-blue-50 overflow-hidden shadow-sm">
-                          <input type="number" className="w-14 p-1 text-center font-bold text-blue-700 bg-transparent outline-none" value={el.cantidad} onChange={e => actualizarCantidadElemento(el.id, Number(e.target.value))} min="1" title="Modificar cantidad" />
-                          <span className="pr-2 text-blue-700 text-xs font-bold select-none">pzas</span>
+                    <div
+                      key={el.id}
+                      className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm overflow-hidden transition-colors"
+                    >
+                      {/* CABECERA DE TARJETA ACORDEÓN */}
+                      <div className="p-3 text-xs text-gray-700 dark:text-gray-200 flex flex-wrap justify-between items-center gap-2 hover:bg-gray-50 dark:hover:bg-gray-800/70 transition-colors">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {/* Miniatura 40x40 */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (mod?.imagenBase64) {
+                                setImagenLightbox({ src: mod.imagenBase64, titulo: mod.nombre });
+                              } else {
+                                setExpandedElementoId(estaExpandido ? null : el.id);
+                              }
+                            }}
+                            className="w-10 h-10 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 flex items-center justify-center overflow-hidden flex-shrink-0 cursor-pointer hover:ring-2 hover:ring-blue-500 transition-all"
+                            title={mod?.imagenBase64 ? 'Ver imagen ampliada' : 'Expandir para subir imagen y ver desglose'}
+                          >
+                            {mod?.imagenBase64 ? (
+                              <img
+                                src={mod.imagenBase64}
+                                alt={mod.nombre}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <span className="text-base text-gray-400 dark:text-gray-500" aria-hidden="true">📐</span>
+                            )}
+                          </button>
+
+                          {/* Badge cantidad editable */}
+                          <div className="flex items-center border border-blue-300 dark:border-blue-700 rounded bg-blue-50 dark:bg-blue-950/50 overflow-hidden shadow-sm flex-shrink-0">
+                            <input
+                              type="number"
+                              className="w-14 p-1 text-center font-bold text-blue-700 dark:text-blue-300 bg-transparent outline-none"
+                              value={el.cantidad}
+                              onChange={e => actualizarCantidadElemento(el.id, Number(e.target.value))}
+                              min="1"
+                              title="Modificar cantidad"
+                            />
+                            <span className="pr-2 text-blue-700 dark:text-blue-300 text-xs font-bold select-none">pzas</span>
+                          </div>
+
+                          {/* Nombre del modelo */}
+                          <span className="font-semibold text-gray-800 dark:text-gray-100 truncate">
+                            {mod?.nombre || 'Modelo no encontrado'}
+                          </span>
                         </div>
-                        <span className="font-semibold text-gray-800">{mod?.nombre}</span>
+
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedElementoId(estaExpandido ? null : el.id)}
+                            className={`px-2.5 py-1 rounded font-bold text-[11px] border transition-colors cursor-pointer ${
+                              estaExpandido
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:bg-blue-50 dark:hover:bg-gray-700'
+                            }`}
+                          >
+                            Desglose {estaExpandido ? '▲' : '▼'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => eliminarElementoDeObra(el.id)}
+                            className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 font-bold px-2 py-1 rounded transition-colors cursor-pointer"
+                            title="Eliminar partida"
+                          >
+                            ✕
+                          </button>
+                        </div>
                       </div>
-                      <button onClick={() => eliminarElementoDeObra(el.id)} className="text-red-500 hover:text-red-700 hover:bg-red-50 font-bold px-2 py-1 rounded transition-colors" title="Eliminar partida">✕</button>
-                    </li>
+
+                      {/* PANEL EXPANDIDO: IMAGEN + EXPLOSIÓN DE MATERIALES */}
+                      {estaExpandido && (
+                        <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-950/60 p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-4">
+                          {/* Columna izquierda: Imagen y controles */}
+                          <div className="lg:col-span-4 flex flex-col gap-2">
+                            <div
+                              onClick={() => {
+                                if (mod?.imagenBase64) {
+                                  setImagenLightbox({ src: mod.imagenBase64, titulo: mod.nombre });
+                                }
+                              }}
+                              className={`w-full h-40 rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 flex flex-col items-center justify-center overflow-hidden p-1.5 ${
+                                mod?.imagenBase64 ? 'cursor-zoom-in hover:border-blue-400' : ''
+                              }`}
+                            >
+                              {mod?.imagenBase64 ? (
+                                <img
+                                  src={mod.imagenBase64}
+                                  alt={mod.nombre}
+                                  className="w-full h-full object-contain rounded"
+                                />
+                              ) : (
+                                <div className="text-center text-gray-400 dark:text-gray-500 px-2">
+                                  <span className="text-2xl block mb-1">📐</span>
+                                  <span className="text-[11px] font-medium">Sin plano o foto cargada</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {mod && (
+                              <div className="flex flex-wrap gap-1.5">
+                                <label
+                                  className={`flex-1 text-center text-[11px] font-bold py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer shadow-sm ${
+                                    subiendoEstaImagen
+                                      ? 'bg-gray-400 text-white cursor-wait'
+                                      : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                  }`}
+                                >
+                                  {subiendoEstaImagen ? '⏳ Comprimiendo...' : mod.imagenBase64 ? '📷 Cambiar imagen' : '📷 Subir imagen'}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    hidden
+                                    disabled={subiendoEstaImagen}
+                                    onChange={e => {
+                                      const file = e.target.files?.[0];
+                                      e.target.value = '';
+                                      manejarSubirImagenModelo(mod.id, file);
+                                    }}
+                                  />
+                                </label>
+                                {mod.imagenBase64 && (
+                                  <button
+                                    type="button"
+                                    disabled={subiendoEstaImagen}
+                                    onClick={() => manejarEliminarImagenModelo(mod.id, mod.nombre)}
+                                    className="bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 text-[11px] font-bold py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                                    title="Eliminar imagen del modelo"
+                                  >
+                                    🗑️ Eliminar
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {errorEstaImagen && (
+                              <div className="text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded p-2">
+                                ⚠️ {errorEstaImagen}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Columna derecha: Tabla de explosión de materiales */}
+                          <div className="lg:col-span-8 overflow-x-auto">
+                            <table className="w-full text-left text-[11px] border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
+                              <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-b border-gray-200 dark:border-gray-700">
+                                <tr>
+                                  <th className="p-2 font-bold">Material</th>
+                                  <th className="p-2 text-right font-bold">Metros / pza</th>
+                                  <th className="p-2 text-right font-bold">Total obra</th>
+                                  <th className="p-2 text-right font-bold">Tramos req.</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-700 dark:text-gray-300">
+                                {filas.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={4} className="p-3 text-center text-gray-400 dark:text-gray-500 italic">
+                                      Este modelo no tiene insumos registrados en su receta.
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  filas.map(f => (
+                                    <tr key={f.key} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                                      <td className="p-2 font-semibold text-gray-800 dark:text-gray-100">{f.nombre}</td>
+                                      <td className="p-2 text-right">{f.metrosPorPieza.toFixed(2)} m</td>
+                                      <td className="p-2 text-right font-bold text-blue-700 dark:text-blue-400">{f.totalMetros.toFixed(2)} m</td>
+                                      <td className="p-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
+                                        {f.tramosRequeridos.toFixed(2)} <span className="text-[10px] text-gray-400">({f.longitudTramo}m)</span>
+                                      </td>
+                                    </tr>
+                                  ))
+                                )}
+                              </tbody>
+                              {filas.length > 0 && (
+                                <tfoot className="bg-gray-100 dark:bg-gray-800/90 border-t border-gray-200 dark:border-gray-700 font-bold text-gray-800 dark:text-gray-100">
+                                  <tr>
+                                    <td colSpan={2} className="p-2 text-right">Total estimado:</td>
+                                    <td className="p-2 text-right text-blue-800 dark:text-blue-300">{totalMetrosObra.toFixed(2)} ml</td>
+                                    <td className="p-2 text-right text-amber-700 dark:text-amber-400">{totalPesoKg.toFixed(2)} kg</td>
+                                  </tr>
+                                </tfoot>
+                              )}
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
-              </ul>
+              </div>
             </div>
 
             <div className="bg-gray-50 p-5 rounded-xl border border-gray-200 shadow-sm">
@@ -551,6 +863,39 @@ export default function Obras() {
             </div>
           </div>
         </div>
+
+        {/* MODAL LIGHTBOX PARA IMAGEN AMPLIADA */}
+        {imagenLightbox && (
+          <div
+            onClick={() => setImagenLightbox(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 print:hidden"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-gray-200 dark:border-gray-700"
+            >
+              <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
+                <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate pr-4">
+                  📐 {imagenLightbox.titulo}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setImagenLightbox(null)}
+                  className="text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white font-bold px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="p-4 bg-gray-100 dark:bg-gray-950 flex items-center justify-center max-h-[80vh]">
+                <img
+                  src={imagenLightbox.src}
+                  alt={imagenLightbox.titulo}
+                  className="max-w-full max-h-[72vh] object-contain rounded-lg shadow"
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

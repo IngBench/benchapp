@@ -15,6 +15,7 @@ export interface ModeloHerreria {
     id: string;
     nombre: string;
     receta: MaterialRequerido[];
+    imagenBase64?: string;
 }
 
 export interface ElementoObra {

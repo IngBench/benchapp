@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, deleteDoc, deleteField } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
+import { compressImageToBase64 } from '../utils/imageCompressor';
+import { getErrorMessage } from '../utils/errors';
 import type { ModeloHerreria, MaterialRequerido } from '../types';
 
 export default function ModelosHerreria() {
@@ -12,9 +14,28 @@ export default function ModelosHerreria() {
     const [receta, setReceta] = useState<MaterialRequerido[]>([]);
     const [matId, setMatId] = useState('');
     const [cantidad, setCantidad] = useState('');
+    const [imagenBase64, setImagenBase64] = useState<string | undefined>(undefined);
+    const [procesandoImagen, setProcesandoImagen] = useState(false);
+    const [errorImagen, setErrorImagen] = useState<string | null>(null);
+    const [imagenLightbox, setImagenLightbox] = useState<{ src: string; titulo: string } | null>(null);
 
     // Estado para controlar la edición
     const [editandoId, setEditandoId] = useState<string | null>(null);
+
+    const manejarSeleccionImagen = async (file: File | undefined) => {
+        if (!file) return;
+        setErrorImagen(null);
+        setProcesandoImagen(true);
+        try {
+            const comprimida = await compressImageToBase64(file);
+            setImagenBase64(comprimida);
+        } catch (err: unknown) {
+            console.error('Error comprimiendo imagen de modelo:', err);
+            setErrorImagen(getErrorMessage(err, 'No se pudo procesar la imagen seleccionada.'));
+        } finally {
+            setProcesandoImagen(false);
+        }
+    };
 
     const agregarMaterial = () => {
         if (!matId || !cantidad) return;
@@ -43,7 +64,8 @@ export default function ModelosHerreria() {
             if (editandoId) {
                 await updateDoc(doc(db, 'modelos', editandoId), {
                     nombre: nombre.trim(),
-                    receta
+                    receta,
+                    imagenBase64: imagenBase64 ?? deleteField(),
                 });
                 setEditandoId(null);
             } else {
@@ -51,22 +73,27 @@ export default function ModelosHerreria() {
                 const nuevoModelo: ModeloHerreria = {
                     id: nuevoId,
                     nombre: nombre.trim(),
-                    receta
+                    receta,
+                    ...(imagenBase64 ? { imagenBase64 } : {}),
                 };
                 await setDoc(doc(db, 'modelos', nuevoId), nuevoModelo);
             }
 
             setNombre('');
             setReceta([]);
-        } catch (error) {
+            setImagenBase64(undefined);
+            setErrorImagen(null);
+        } catch (error: unknown) {
             console.error('Error al guardar el modelo en la nube:', error);
-            alert('Hubo un error al sincronizar con el servidor.');
+            alert(getErrorMessage(error, 'Hubo un error al sincronizar con el servidor.'));
         }
     };
 
     const cargarParaEditar = (modelo: ModeloHerreria) => {
         setNombre(modelo.nombre);
         setReceta(modelo.receta);
+        setImagenBase64(modelo.imagenBase64);
+        setErrorImagen(null);
         setEditandoId(modelo.id);
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
@@ -74,6 +101,8 @@ export default function ModelosHerreria() {
     const cancelarEdicion = () => {
         setNombre('');
         setReceta([]);
+        setImagenBase64(undefined);
+        setErrorImagen(null);
         setEditandoId(null);
         setMatId('');
         setCantidad('');
@@ -107,15 +136,82 @@ export default function ModelosHerreria() {
                     )}
                 </div>
 
-                <div className="mb-4">
-                    <label className="block text-xs font-bold text-gray-700 mb-1">Nombre del Elemento / Modelo (Ej. Zaguán PTR 2x2, Reja Tipo A...)</label>
-                    <input
-                        type="text"
-                        placeholder="Escribe el nombre del modelo..."
-                        className="w-full p-2.5 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500"
-                        value={nombre}
-                        onChange={e => setNombre(e.target.value)}
-                    />
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 mb-4 items-start">
+                    <div className="md:col-span-8">
+                        <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Nombre del Elemento / Modelo (Ej. Zaguán PTR 2x2, Reja Tipo A...)</label>
+                        <input
+                            type="text"
+                            placeholder="Escribe el nombre del modelo..."
+                            className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500"
+                            value={nombre}
+                            onChange={e => setNombre(e.target.value)}
+                        />
+                    </div>
+
+                    {/* Carga de imagen / plano del modelo */}
+                    <div className="md:col-span-4">
+                        <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Imagen / Plano del Modelo (Opcional)</label>
+                        <div className="flex items-center gap-3 p-2 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800/60">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (imagenBase64) {
+                                        setImagenLightbox({ src: imagenBase64, titulo: nombre || 'Vista previa del modelo' });
+                                    }
+                                }}
+                                className={`w-12 h-12 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 flex items-center justify-center overflow-hidden flex-shrink-0 ${
+                                    imagenBase64 ? 'cursor-zoom-in' : 'cursor-default'
+                                }`}
+                                title={imagenBase64 ? 'Clic para ampliar' : 'Sin imagen'}
+                            >
+                                {imagenBase64 ? (
+                                    <img src={imagenBase64} alt="Vista previa" className="w-full h-full object-cover" />
+                                ) : (
+                                    <span className="text-lg text-gray-400 dark:text-gray-500">📐</span>
+                                )}
+                            </button>
+                            <div className="flex flex-col gap-1 flex-1 min-w-0">
+                                <label
+                                    className={`text-center text-[11px] font-bold py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer ${
+                                        procesandoImagen
+                                            ? 'bg-gray-400 text-white cursor-wait'
+                                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                    }`}
+                                >
+                                    {procesandoImagen ? '⏳ Comprimiendo...' : imagenBase64 ? '📷 Cambiar imagen' : '📷 Subir imagen'}
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        hidden
+                                        disabled={procesandoImagen}
+                                        onChange={e => {
+                                            const file = e.target.files?.[0];
+                                            e.target.value = '';
+                                            manejarSeleccionImagen(file);
+                                        }}
+                                    />
+                                </label>
+                                {imagenBase64 && (
+                                    <button
+                                        type="button"
+                                        disabled={procesandoImagen}
+                                        onClick={() => {
+                                            setImagenBase64(undefined);
+                                            setErrorImagen(null);
+                                        }}
+                                        className="text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline text-left cursor-pointer"
+                                    >
+                                        🗑️ Quitar imagen
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        {errorImagen && (
+                            <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 mt-1">
+                                ⚠️ {errorImagen}
+                            </p>
+                        )}
+                    </div>
                 </div>
 
                 {/* Selección de material del catálogo */}
@@ -196,31 +292,52 @@ export default function ModelosHerreria() {
                     Modelos Registrados ({modelos.length})
                 </div>
                 <table className="w-full text-left text-sm">
-                    <thead className="bg-gray-100 text-xs uppercase text-gray-600">
+                    <thead className="bg-gray-100 dark:bg-gray-800 text-xs uppercase text-gray-600 dark:text-gray-300">
                         <tr>
-                            <th className="p-3 border-b">Elemento Fabricado</th>
-                            <th className="p-3 border-b">Insumos Contemplados</th>
-                            <th className="p-3 border-b text-center w-32">Acciones</th>
+                            <th className="p-3 border-b dark:border-gray-700 w-16 text-center">Imagen</th>
+                            <th className="p-3 border-b dark:border-gray-700">Elemento Fabricado</th>
+                            <th className="p-3 border-b dark:border-gray-700">Insumos Contemplados</th>
+                            <th className="p-3 border-b dark:border-gray-700 text-center w-32">Acciones</th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100">
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                         {modelos.length === 0 ? (
-                            <tr><td colSpan={3} className="p-6 text-center text-gray-400 italic">Sin modelos registrados todavía.</td></tr>
+                            <tr><td colSpan={4} className="p-6 text-center text-gray-400 italic">Sin modelos registrados todavía.</td></tr>
                         ) : (
                             modelos.map(m => (
-                                <tr key={m.id} className="hover:bg-gray-50">
-                                    <td className="p-3 font-bold text-gray-800">{m.nombre}</td>
-                                    <td className="p-3 text-xs text-gray-600">
+                                <tr key={m.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/60">
+                                    <td className="p-2.5 text-center">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (m.imagenBase64) {
+                                                    setImagenLightbox({ src: m.imagenBase64, titulo: m.nombre });
+                                                }
+                                            }}
+                                            className={`w-10 h-10 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 inline-flex items-center justify-center overflow-hidden ${
+                                                m.imagenBase64 ? 'cursor-zoom-in hover:ring-2 hover:ring-blue-500' : 'cursor-default'
+                                            }`}
+                                            title={m.imagenBase64 ? 'Ver imagen ampliada' : 'Sin imagen'}
+                                        >
+                                            {m.imagenBase64 ? (
+                                                <img src={m.imagenBase64} alt={m.nombre} className="w-full h-full object-cover" />
+                                            ) : (
+                                                <span className="text-base text-gray-400 dark:text-gray-500">📐</span>
+                                            )}
+                                        </button>
+                                    </td>
+                                    <td className="p-3 font-bold text-gray-800 dark:text-gray-100">{m.nombre}</td>
+                                    <td className="p-3 text-xs text-gray-600 dark:text-gray-300">
                                         {m.receta.map(r => {
                                             const mat = materiales.find(mat => mat.id === r.materialId);
                                             return `${mat?.nombre || 'Perfil'} (${r.cantidadMetros}m)`;
                                         }).join(', ')}
                                     </td>
                                     <td className="p-3 text-center space-x-1">
-                                        <button onClick={() => cargarParaEditar(m)} className="bg-blue-50 text-blue-700 hover:bg-blue-100 px-2.5 py-1 rounded font-bold text-xs transition-colors">
+                                        <button onClick={() => cargarParaEditar(m)} className="bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded font-bold text-xs transition-colors">
                                             Editar
                                         </button>
-                                        <button onClick={() => eliminarModelo(m.id)} className="bg-red-50 text-red-600 hover:bg-red-100 px-2.5 py-1 rounded font-bold text-xs transition-colors">
+                                        <button onClick={() => eliminarModelo(m.id)} className="bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/60 px-2.5 py-1 rounded font-bold text-xs transition-colors">
                                             Borrar
                                         </button>
                                     </td>
@@ -230,6 +347,39 @@ export default function ModelosHerreria() {
                     </tbody>
                 </table>
             </div>
+
+            {/* MODAL LIGHTBOX PARA IMAGEN AMPLIADA */}
+            {imagenLightbox && (
+                <div
+                    onClick={() => setImagenLightbox(null)}
+                    className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-gray-200 dark:border-gray-700"
+                    >
+                        <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
+                            <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate pr-4">
+                                📐 {imagenLightbox.titulo}
+                            </h4>
+                            <button
+                                type="button"
+                                onClick={() => setImagenLightbox(null)}
+                                className="text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white font-bold px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <div className="p-4 bg-gray-100 dark:bg-gray-950 flex items-center justify-center max-h-[80vh]">
+                            <img
+                                src={imagenLightbox.src}
+                                alt={imagenLightbox.titulo}
+                                className="max-w-full max-h-[72vh] object-contain rounded-lg shadow"
+                            />
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
