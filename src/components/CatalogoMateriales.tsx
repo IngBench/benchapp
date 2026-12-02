@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Material, ModeloHerreria, Presupuesto } from '../types';
 
@@ -8,6 +8,7 @@ export default function CatalogoMateriales() {
     const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
     const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
     const [busqueda, setBusqueda] = useState('');
+    const [guardando, setGuardando] = useState(false);
 
     // Estado para altas nuevas (Formulario individual)
     const [nuevo, setNuevo] = useState({ nombre: '', pesoPorMetro: '', costoPorMetro: '0', longitudTramo: '6' });
@@ -22,18 +23,34 @@ export default function CatalogoMateriales() {
 
     // Escucha en tiempo real de Firebase
     useEffect(() => {
-        const desuscribirMateriales = onSnapshot(collection(db, 'materiales'), (snapshot) => {
-            const materialesData = snapshot.docs.map(doc => doc.data() as Material);
-            setMateriales(materialesData);
-        });
-        const desuscribirModelos = onSnapshot(collection(db, 'modelos'), (snapshot) => {
-            const modelosData = snapshot.docs.map(doc => doc.data() as ModeloHerreria);
-            setModelos(modelosData);
-        });
-        const desuscribirPresupuestos = onSnapshot(collection(db, 'presupuestos'), (snapshot) => {
-            const presupuestosData = snapshot.docs.map(doc => doc.data() as Presupuesto);
-            setPresupuestos(presupuestosData);
-        });
+        const onErr = (col: string) => (err: Error) => {
+            console.error(`Error escuchando ${col} en CatalogoMateriales:`, err);
+        };
+
+        const desuscribirMateriales = onSnapshot(
+            collection(db, 'materiales'),
+            (snapshot) => {
+                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+                setMateriales(materialesData);
+            },
+            onErr('materiales')
+        );
+        const desuscribirModelos = onSnapshot(
+            collection(db, 'modelos'),
+            (snapshot) => {
+                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+                setModelos(modelosData);
+            },
+            onErr('modelos')
+        );
+        const desuscribirPresupuestos = onSnapshot(
+            collection(db, 'presupuestos'),
+            (snapshot) => {
+                const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
+                setPresupuestos(presupuestosData);
+            },
+            onErr('presupuestos')
+        );
 
         return () => {
             desuscribirMateriales();
@@ -45,6 +62,7 @@ export default function CatalogoMateriales() {
     // Guardar alta individual
     const guardarNuevo = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (guardando) return;
         if (!nuevo.nombre.trim() || !nuevo.pesoPorMetro) {
             alert('Por favor ingresa el nombre del perfil y su peso en kgs/ml.');
             return;
@@ -59,51 +77,71 @@ export default function CatalogoMateriales() {
             longitudTramo: Number(nuevo.longitudTramo) || 6
         };
 
+        setGuardando(true);
         try {
             await setDoc(doc(db, 'materiales', nuevoId), mat);
             setNuevo({ nombre: '', pesoPorMetro: '', costoPorMetro: '0', longitudTramo: '6' });
         } catch (error) {
             console.error('Error al registrar material en la nube:', error);
             alert('No se pudo guardar el material en el servidor.');
+        } finally {
+            setGuardando(false);
         }
     };
 
-    // Procesar carga masiva de Excel (Perfil | kgs/ml)
+    // Procesar carga masiva de Excel (Perfil | kgs/ml) en lotes atómicos (writeBatch)
     const procesarCargaMasiva = async () => {
-        if (!textoExcel.trim()) return;
+        if (!textoExcel.trim() || guardando) return;
         const lineas = textoExcel.trim().split('\n');
         let errores = 0;
-        let agregadosCount = 0;
+        const perfilesValidos: Material[] = [];
+        const baseTs = Date.now();
 
+        for (let index = 0; index < lineas.length; index++) {
+            const linea = lineas[index];
+            const columnas = linea.split('\t');
+            if (columnas.length >= 2 && columnas[0].trim()) {
+                const nuevoId = `${baseTs}-${index}`;
+                perfilesValidos.push({
+                    id: nuevoId,
+                    nombre: columnas[0].trim(),
+                    pesoPorMetro: Number(columnas[1].trim().replace(',', '.')) || 0,
+                    costoPorMetro: 0,
+                    longitudTramo: 6
+                });
+            } else {
+                errores++;
+            }
+        }
+
+        if (perfilesValidos.length === 0) {
+            alert('No se encontraron filas válidas. Verifica que tengan 2 columnas separadas por tabulador (Perfil y kgs/ml).');
+            return;
+        }
+
+        setGuardando(true);
         try {
-            for (let index = 0; index < lineas.length; index++) {
-                const linea = lineas[index];
-                const columnas = linea.split('\t');
-                if (columnas.length >= 2 && columnas[0].trim()) {
-                    const nuevoId = `${Date.now()}-${index}`;
-                    const perfil: Material = {
-                        id: nuevoId,
-                        nombre: columnas[0].trim(),
-                        pesoPorMetro: Number(columnas[1].trim().replace(',', '.')) || 0,
-                        costoPorMetro: 0,
-                        longitudTramo: 6
-                    };
-                    await setDoc(doc(db, 'materiales', nuevoId), perfil);
-                    agregadosCount++;
-                } else {
-                    errores++;
-                }
+            const CHUNK_SIZE = 400;
+            for (let i = 0; i < perfilesValidos.length; i += CHUNK_SIZE) {
+                const chunk = perfilesValidos.slice(i, i + CHUNK_SIZE);
+                const batch = writeBatch(db);
+                chunk.forEach(perfil => {
+                    batch.set(doc(db, 'materiales', perfil.id), perfil);
+                });
+                await batch.commit();
             }
 
             setTextoExcel('');
             setMostrarCarga(false);
-            alert(`Se cargaron ${agregadosCount} perfiles exitosamente.`);
+            alert(`Se cargaron ${perfilesValidos.length} perfiles exitosamente.`);
             if (errores > 0) {
                 alert(`Hubo ${errores} filas que no se pudieron procesar. Verifica que tengan 2 columnas (Perfil y kgs/ml).`);
             }
         } catch (error) {
             console.error('Error en carga masiva:', error);
             alert('Ocurrió un error al procesar la carga masiva.');
+        } finally {
+            setGuardando(false);
         }
     };
 

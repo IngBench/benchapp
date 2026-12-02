@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Obra, ModeloHerreria, Material, MaterialRequerido, Presupuesto } from '../types';
@@ -9,8 +9,13 @@ export default function Obras() {
   const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
   const [materiales, setMateriales] = useState<Material[]>([]);
   const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
-  
+  const [cargando, setCargando] = useState(true);
+  const [errorRed, setErrorRed] = useState<string | null>(null);
+  const [guardandoObra, setGuardandoObra] = useState(false);
+
   const [obraActiva, setObraActiva] = useState<Obra | null>(null);
+  const debounceCantidadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const debouncePrecioRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Formulario para Crear / Editar Obra
   const [formData, setFormData] = useState({
@@ -32,43 +37,74 @@ export default function Obras() {
 
   // VIGILANTES DE FIREBASE
   useEffect(() => {
-    const desuscribirObras = onSnapshot(collection(db, 'obras'), (snapshot) => {
-      const obrasData = snapshot.docs.map(doc => doc.data() as Obra);
-      setObras(obrasData);
-    });
-    const desuscribirModelos = onSnapshot(collection(db, 'modelos'), (snapshot) => {
-      const modelosData = snapshot.docs.map(doc => doc.data() as ModeloHerreria);
-      setModelos(modelosData);
-    });
-    const desuscribirMateriales = onSnapshot(collection(db, 'materiales'), (snapshot) => {
-      const materialesData = snapshot.docs.map(doc => doc.data() as Material);
-      setMateriales(materialesData);
-    });
-    const desuscribirPresupuestos = onSnapshot(collection(db, 'presupuestos'), (snapshot) => {
-      const presupuestosData = snapshot.docs.map(doc => doc.data() as Presupuesto);
-      setPresupuestos(presupuestosData);
-    });
+    const manejarError = (origen: string) => (err: Error) => {
+      console.error(`Error escuchando ${origen}:`, err);
+      setErrorRed(`No se pudo sincronizar ${origen}. Verifica tu conexión o permisos.`);
+      setCargando(false);
+    };
+
+    const desuscribirObras = onSnapshot(
+      collection(db, 'obras'),
+      (snapshot) => {
+        const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
+        setObras(obrasData);
+        setErrorRed(null);
+        setCargando(false);
+      },
+      manejarError('obras')
+    );
+    const desuscribirModelos = onSnapshot(
+      collection(db, 'modelos'),
+      (snapshot) => {
+        const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+        setModelos(modelosData);
+      },
+      manejarError('modelos')
+    );
+    const desuscribirMateriales = onSnapshot(
+      collection(db, 'materiales'),
+      (snapshot) => {
+        const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+        setMateriales(materialesData);
+      },
+      manejarError('materiales')
+    );
+    const desuscribirPresupuestos = onSnapshot(
+      collection(db, 'presupuestos'),
+      (snapshot) => {
+        const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
+        setPresupuestos(presupuestosData);
+      },
+      manejarError('presupuestos')
+    );
 
     return () => {
       desuscribirObras();
       desuscribirModelos();
       desuscribirMateriales();
       desuscribirPresupuestos();
+      if (debounceCantidadRef.current) clearTimeout(debounceCantidadRef.current);
+      if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);
     };
   }, []);
 
-  // Mantener actualizada la vista de la obra activa si hay cambios en la nube
+  // Mantener actualizada la vista de la obra activa si hay cambios o borrado remoto
   useEffect(() => {
     if (obraActiva) {
       const actualizada = obras.find(o => o.id === obraActiva.id);
-      if (actualizada) setObraActiva(actualizada);
+      if (actualizada) {
+        setObraActiva(actualizada);
+      } else if (!cargando) {
+        setObraActiva(null);
+      }
     }
-  }, [obras]);
+  }, [obras, cargando]);
 
   useEffect(() => {
     if (tipoImpresion) {
       window.print();
-      setTimeout(() => setTipoImpresion(null), 500);
+      const timer = setTimeout(() => setTipoImpresion(null), 500);
+      return () => clearTimeout(timer);
     }
   }, [tipoImpresion]);
 
@@ -79,6 +115,8 @@ export default function Obras() {
   // CREAR NUEVO CONTRATO / OBRA
   const crearObra = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (guardandoObra) return;
+    setGuardandoObra(true);
     const nuevaObra: Obra = {
       id: Date.now().toString(),
       ...formData,
@@ -96,6 +134,8 @@ export default function Obras() {
     } catch (error) {
       console.error("Error al registrar obra en la nube:", error);
       alert('Error al registrar obra.');
+    } finally {
+      setGuardandoObra(false);
     }
   };
 
@@ -195,26 +235,42 @@ export default function Obras() {
     }
   };
 
-  // MODIFICAR CANTIDAD DE ELEMENTO
-  const actualizarCantidadElemento = async (elementoId: string, nuevaCantidad: number) => {
+  // MODIFICAR CANTIDAD DE ELEMENTO (con actualización optimista + debounce 500ms)
+  const actualizarCantidadElemento = (elementoId: string, nuevaCantidad: number) => {
     if (!obraActiva || nuevaCantidad <= 0) return;
     const elementosActualizados = obraActiva.elementos.map(el => el.id === elementoId ? { ...el, cantidad: nuevaCantidad } : el);
-    try {
-      await updateDoc(doc(db, 'obras', obraActiva.id), { elementos: elementosActualizados });
-    } catch (error) {
-      console.error("Error actualizando volumen:", error);
-    }
+    setObraActiva(prev => (prev ? { ...prev, elementos: elementosActualizados } : null));
+
+    if (debounceCantidadRef.current) clearTimeout(debounceCantidadRef.current);
+    const obraIdTarget = obraActiva.id;
+    debounceCantidadRef.current = setTimeout(async () => {
+      try {
+        await updateDoc(doc(db, 'obras', obraIdTarget), { elementos: elementosActualizados });
+        setErrorRed(null);
+      } catch (error) {
+        console.error("Error actualizando volumen:", error);
+        setErrorRed("No se pudo guardar el cambio de cantidad en la nube.");
+      }
+    }, 500);
   };
 
-  // ACTUALIZAR PRECIOS DE FACTURA
-  const actualizarPrecioFactura = async (materialId: string, nuevoCosto: number) => {
+  // ACTUALIZAR PRECIOS DE FACTURA (con actualización optimista + debounce 500ms)
+  const actualizarPrecioFactura = (materialId: string, nuevoCosto: number) => {
     if (!obraActiva) return;
     const preciosActualizados = (obraActiva.preciosFactura || []).map(p => p.materialId === materialId ? { ...p, costoRealPorMetro: nuevoCosto } : p);
-    try {
-      await updateDoc(doc(db, 'obras', obraActiva.id), { preciosFactura: preciosActualizados });
-    } catch (error) {
-      console.error("Error actualizando finanzas:", error);
-    }
+    setObraActiva(prev => (prev ? { ...prev, preciosFactura: preciosActualizados } : null));
+
+    if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);
+    const obraIdTarget = obraActiva.id;
+    debouncePrecioRef.current = setTimeout(async () => {
+      try {
+        await updateDoc(doc(db, 'obras', obraIdTarget), { preciosFactura: preciosActualizados });
+        setErrorRed(null);
+      } catch (error) {
+        console.error("Error actualizando finanzas:", error);
+        setErrorRed("No se pudo guardar el precio de factura en la nube.");
+      }
+    }, 500);
   };
 
   const agregarInsumoAlNuevoModelo = () => {
@@ -232,12 +288,30 @@ export default function Obras() {
       setNuevoModNombre(""); setNuevoModReceta([]); setMostrarAltaModelo(false);
     } catch (error) {
       console.error('Error al guardar modelo:', error);
+      alert('No se pudo guardar el nuevo modelo.');
     }
+  };
+
+  // Helper puro para calcular el costo de acero/destajo de un elemento sin mutar variables durante el render
+  const calcularCostoElementoObra = (obra: Obra, modeloId: string, cantidad: number): number => {
+    const mod = modelos.find(m => m.id === modeloId);
+    let costoUnitario = 0;
+    mod?.receta.forEach(req => {
+      const mat = materiales.find(m => m.id === req.materialId);
+      const longitudVenta = mat?.longitudTramo || 6;
+      const pf = obra.preciosFactura?.find(p => p.materialId === req.materialId);
+      const precioPorTramo = pf?.costoRealPorMetro || 0;
+      costoUnitario += req.cantidadMetros * (precioPorTramo / longitudVenta);
+    });
+    return costoUnitario * cantidad;
   };
 
   // VISTA DE DETALLE DE LA OBRA ACTIVA
   if (obraActiva) {
-    let granTotalAcero = 0;
+    const granTotalAcero = (obraActiva.elementos || []).reduce(
+      (acc, el) => acc + calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad),
+      0
+    );
     const presupuestosDeEstaObra = presupuestos.filter(p => p.obraId === obraActiva.id || p.desarrollo?.toLowerCase() === obraActiva.nombre?.toLowerCase());
 
     return (
@@ -296,16 +370,7 @@ export default function Obras() {
                 <tbody className="divide-y divide-gray-200">
                   {obraActiva.elementos?.map(el => {
                     const mod = modelos.find(m => m.id === el.modeloId);
-                    let destajoPartida = 0;
-                    mod?.receta.forEach(req => {
-                      const mat = materiales.find(m => m.id === req.materialId);
-                      const longitudVenta = mat?.longitudTramo || 6;
-                      const pf = obraActiva.preciosFactura?.find(p => p.materialId === req.materialId);
-                      const precioPorTramo = pf?.costoRealPorMetro || 0;
-                      destajoPartida += (req.cantidadMetros * (precioPorTramo / longitudVenta));
-                    });
-                    destajoPartida = destajoPartida * el.cantidad;
-                    granTotalAcero += destajoPartida;
+                    const destajoPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
                     return (
                       <tr key={el.id}>
                         <td className="p-3 font-bold border-r border-gray-300">{el.cantidad} pza</td>
@@ -491,18 +556,7 @@ export default function Obras() {
               <div className="space-y-1.5 mb-4 max-h-48 overflow-y-auto">
                 {obraActiva.elementos?.map(el => {
                   const mod = modelos.find(m => m.id === el.modeloId);
-                  let costoAceroModelo = 0;
-                  
-                  mod?.receta.forEach(req => {
-                    const mat = materiales.find(m => m.id === req.materialId);
-                    const longitudVenta = mat?.longitudTramo || 6;
-                    const precioObj = obraActiva.preciosFactura?.find(p => p.materialId === req.materialId);
-                    const precioPorTramo = precioObj ? precioObj.costoRealPorMetro : 0;
-                    costoAceroModelo += (req.cantidadMetros * (precioPorTramo / longitudVenta));
-                  });
-                  
-                  const totalAceroPartida = costoAceroModelo * el.cantidad;
-                  granTotalAcero += totalAceroPartida;
+                  const totalAceroPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
                   
                   return (
                     <div key={'res-' + el.id} className="flex justify-between text-xs bg-white p-2 border rounded shadow-sm">
@@ -535,6 +589,12 @@ export default function Obras() {
   // VISTA PRINCIPAL: LISTADO Y ALTA DE OBRAS
   return (
     <div className="space-y-8">
+      {errorRed && (
+        <div className="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded-lg text-xs font-bold flex items-center justify-between">
+          <span>⚠️ {errorRed}</span>
+          <button type="button" onClick={() => setErrorRed(null)} className="text-red-500 hover:text-red-800 ml-3">✕</button>
+        </div>
+      )}
       {/* FORMULARIO PARA APERTURAR OBRA */}
       <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
         <h3 className="text-lg font-bold text-gray-900 mb-4 border-b pb-2 flex items-center gap-2">

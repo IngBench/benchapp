@@ -18,14 +18,26 @@ export default function ModelosHerreria() {
 
     // VIGILANTES DE FIREBASE
     useEffect(() => {
-        const desuscribirModelos = onSnapshot(collection(db, 'modelos'), (snapshot) => {
-            const modelosData = snapshot.docs.map(doc => doc.data() as ModeloHerreria);
-            setModelos(modelosData);
-        });
-        const desuscribirMateriales = onSnapshot(collection(db, 'materiales'), (snapshot) => {
-            const matData = snapshot.docs.map(doc => doc.data() as Material);
-            setMateriales(matData);
-        });
+        const onErr = (col: string) => (err: Error) => {
+            console.error(`Error escuchando ${col} en ModelosHerreria:`, err);
+        };
+
+        const desuscribirModelos = onSnapshot(
+            collection(db, 'modelos'),
+            (snapshot) => {
+                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+                setModelos(modelosData);
+            },
+            onErr('modelos')
+        );
+        const desuscribirMateriales = onSnapshot(
+            collection(db, 'materiales'),
+            (snapshot) => {
+                const matData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+                setMateriales(matData);
+            },
+            onErr('materiales')
+        );
         return () => {
             desuscribirModelos();
             desuscribirMateriales();

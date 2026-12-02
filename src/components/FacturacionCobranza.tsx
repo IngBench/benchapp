@@ -553,44 +553,24 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   });
 
   const [sincronizandoNube, setSincronizandoNube] = useState(false);
-  const autoMigradoRef = useRef(false);
 
-  // Sincronización en tiempo real con Firestore para facturas
+  // Sincronización en tiempo real con Firestore para facturas (sin auto-migración destructiva)
   useEffect(() => {
     const unsubFacturas = onSnapshot(
       collection(db, 'facturas_cobranza'),
-      async (snapshot) => {
-        if (!snapshot.empty) {
-          const cloudInvoices = snapshot.docs.map((docSnap) => docSnap.data() as Invoice);
-          setInvoices(cloudInvoices);
-          try {
-            localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(cloudInvoices));
-          } catch {}
-        } else {
-          // Si Firestore está vacío, migrar automáticamente las facturas que están en LocalStorage de este equipo
-          const stored = localStorage.getItem(STORAGE_KEYS.INVOICES);
-          if (stored && !autoMigradoRef.current) {
-            autoMigradoRef.current = true;
-            try {
-              const parsed: Invoice[] = JSON.parse(stored);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                const tieneFacturasReales =
-                  parsed.length > DEFAULT_INVOICES.length ||
-                  parsed.some((p) => p.numeroFactura || p.serie || (p.totalAbonado || 0) > 0);
-                if (tieneFacturasReales) {
-                  setSincronizandoNube(true);
-                  await subirFacturasAFirestore(parsed);
-                  setSincronizandoNube(false);
-                }
-              }
-            } catch (err) {
-              console.error('Error auto-migrando facturas locales a Firestore:', err);
-              setSincronizandoNube(false);
-            }
-          }
-        }
+      (snapshot) => {
+        const cloudInvoices = snapshot.docs.map(
+          (docSnap) => ({ ...docSnap.data(), id: docSnap.id } as Invoice)
+        );
+        setInvoices(cloudInvoices);
+        try {
+          localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(cloudInvoices));
+        } catch {}
       },
-      (err) => console.warn('Firestore facturas_cobranza listener error:', err)
+      (err) => {
+        console.error('Firestore facturas_cobranza listener error:', err);
+        setErrorForm('Error al sincronizar facturas con la nube. Verifica tu conexión o permisos.');
+      }
     );
 
     return () => unsubFacturas();
@@ -1041,7 +1021,7 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   };
 
   // Registrar nueva factura
-  const handleRegistrarFactura = (e: React.FormEvent) => {
+  const handleRegistrarFactura = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorForm(null);
     setExitoForm(null);
@@ -1122,11 +1102,15 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
       createdAt: new Date().toISOString(),
     };
 
-    setInvoices((prev) => [nuevaFactura, ...prev]);
-    setDoc(doc(db, 'facturas_cobranza', nuevaFactura.id), limpiarParaFirestore(nuevaFactura)).catch((err) =>
-      console.warn('Error guardando factura en Firestore:', err)
-    );
-    setExitoForm(`Factura ${folioFinal} guardada exitosamente con estatus "${estatusFinal}".`);
+    try {
+      await setDoc(doc(db, 'facturas_cobranza', nuevaFactura.id), limpiarParaFirestore(nuevaFactura));
+      setInvoices((prev) => [nuevaFactura, ...prev]);
+      setExitoForm(`Factura ${folioFinal} guardada exitosamente con estatus "${estatusFinal}".`);
+    } catch (err) {
+      console.error('Error guardando factura en Firestore:', err);
+      setErrorForm('No se pudo guardar la factura en la nube. Verifica tu conexión o permisos e intenta nuevamente.');
+      return;
+    }
 
     // Si la obra asignada es diferente a la que estábamos viendo en el dashboard, cambiar la vista a ella
     if (obraIdSeleccionada !== idObraAsignada) {
@@ -1510,27 +1494,33 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   };
 
   // Cambiar estatus de una factura rápidamente
-  const handleCambiarEstatus = (id: string, nuevoEstatus: EstatusFactura) => {
-    setInvoices((prev) =>
-      prev.map((inv) => (inv.id === id ? { ...inv, estatus: nuevoEstatus } : inv))
-    );
-    updateDoc(doc(db, 'facturas_cobranza', id), { estatus: nuevoEstatus }).catch((err) =>
-      console.warn('Error actualizando estatus en Firestore:', err)
-    );
+  const handleCambiarEstatus = async (id: string, nuevoEstatus: EstatusFactura) => {
+    try {
+      await updateDoc(doc(db, 'facturas_cobranza', id), { estatus: nuevoEstatus });
+      setInvoices((prev) =>
+        prev.map((inv) => (inv.id === id ? { ...inv, estatus: nuevoEstatus } : inv))
+      );
+    } catch (err) {
+      console.error('Error actualizando estatus en Firestore:', err);
+      setErrorForm('No se pudo actualizar el estatus en la nube. Verifica tu conexión o permisos.');
+    }
   };
 
   // Eliminar factura
-  const handleEliminarFactura = (id: string, folioEliminar: string) => {
+  const handleEliminarFactura = async (id: string, folioEliminar: string) => {
     if (window.confirm(`¿Estás seguro de eliminar la factura "${folioEliminar}"? Esta acción no se puede deshacer.`)) {
-      setInvoices((prev) => prev.filter((inv) => inv.id !== id));
-      deleteDoc(doc(db, 'facturas_cobranza', id)).catch((err) =>
-        console.warn('Error eliminando factura en Firestore:', err)
-      );
+      try {
+        await deleteDoc(doc(db, 'facturas_cobranza', id));
+        setInvoices((prev) => prev.filter((inv) => inv.id !== id));
+      } catch (err) {
+        console.error('Error eliminando factura en Firestore:', err);
+        setErrorForm('No se pudo eliminar la factura en la nube. Verifica tu conexión o permisos.');
+      }
     }
   };
 
   // Eliminar todas las facturas de la obra actual (Exclusivo Administrador)
-  const handleEliminarTodasFacturasObra = () => {
+  const handleEliminarTodasFacturasObra = async () => {
     if (!esAdminMaestro) {
       alert('Acción restringida. Solo un Administrador del sistema puede eliminar todas las facturas.');
       return;
@@ -1539,16 +1529,13 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
     if (cant === 0) return;
     if (
       window.confirm(
-        `¿Estás seguro de que deseas eliminar las ${cant} facturas registradas en "${obraSeleccionada?.nombre || 'esta obra'}"?\n\nEsta acción borrará todas estas facturas de la memoria para que puedas volver a cargarlas limpiamente desde tu archivo de Excel.`
+        `¿Estás seguro de que deseas eliminar las ${cant} facturas registradas en "${obraSeleccionada?.nombre || 'esta obra'}"?\n\nEsta acción borrará todas estas facturas de la nube para que puedas volver a cargarlas limpiamente desde tu archivo de Excel.`
       )
     ) {
       const facturasAEliminar = facturasDeObra;
-      setInvoices((prev) => prev.filter((inv) => inv.obraId !== obraSeleccionada.id));
-      setExitoForm(`Se eliminaron las ${cant} facturas correctamente.`);
-      setTimeout(() => setExitoForm(null), 5000);
-
-      // Eliminar de Firestore en lotes
+      // Eliminar de Firestore en lotes esperando confirmación real
       try {
+        setSincronizandoNube(true);
         const CHUNK_SIZE = 400;
         for (let i = 0; i < facturasAEliminar.length; i += CHUNK_SIZE) {
           const chunk = facturasAEliminar.slice(i, i + CHUNK_SIZE);
@@ -1556,10 +1543,16 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
           chunk.forEach((inv) => {
             batch.delete(doc(db, 'facturas_cobranza', inv.id));
           });
-          batch.commit().catch((e) => console.warn(e));
+          await batch.commit();
         }
+        setInvoices((prev) => prev.filter((inv) => inv.obraId !== obraSeleccionada.id));
+        setExitoForm(`Se eliminaron las ${cant} facturas correctamente.`);
+        setTimeout(() => setExitoForm(null), 5000);
       } catch (err) {
         console.error('Error eliminando facturas de Firestore:', err);
+        setErrorForm('No se pudieron eliminar las facturas en la nube. Verifica tu conexión o permisos.');
+      } finally {
+        setSincronizandoNube(false);
       }
     }
   };
@@ -1586,7 +1579,7 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
   };
 
   // Guardar datos editados de la factura y abonos
-  const handleGuardarAbonosModal = (e: React.FormEvent) => {
+  const handleGuardarAbonosModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!facturaAbonosEditando) return;
 
@@ -1644,19 +1637,22 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
       notas: formNotasModal.trim(),
     };
 
-    setInvoices((prev) =>
-      prev.map((inv) => (inv.id === facturaAbonosEditando.id ? facturaActualizada : inv))
-    );
-
-    setDoc(
-      doc(db, 'facturas_cobranza', facturaAbonosEditando.id),
-      limpiarParaFirestore(facturaActualizada),
-      { merge: true }
-    ).catch((err) => console.warn('Error guardando factura editada en Firestore:', err));
-
-    setExitoForm(`¡Factura ${fol} actualizada correctamente!`);
-    setFacturaAbonosEditando(null);
-    setTimeout(() => setExitoForm(null), 4000);
+    try {
+      await setDoc(
+        doc(db, 'facturas_cobranza', facturaAbonosEditando.id),
+        limpiarParaFirestore(facturaActualizada),
+        { merge: true }
+      );
+      setInvoices((prev) =>
+        prev.map((inv) => (inv.id === facturaAbonosEditando.id ? facturaActualizada : inv))
+      );
+      setExitoForm(`¡Factura ${fol} actualizada correctamente!`);
+      setFacturaAbonosEditando(null);
+      setTimeout(() => setExitoForm(null), 4000);
+    } catch (err) {
+      console.error('Error guardando factura editada en Firestore:', err);
+      setErrorForm('No se pudieron guardar los cambios en la nube. Verifica tu conexión o permisos.');
+    }
   };
 
   // --------------------------------------------------------------------------

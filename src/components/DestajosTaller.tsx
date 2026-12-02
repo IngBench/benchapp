@@ -1,44 +1,95 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { collection, doc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Obra, ModeloHerreria, Material } from '../types';
 
 export default function DestajosTaller() {
-    // OBRAS AHORA VIENEN DE LA NUBE EN TIEMPO REAL
+    // OBRAS, MODELOS Y MATERIALES DESDE FIREBASE EN TIEMPO REAL
     const [obras, setObras] = useState<Obra[]>([]);
-    
-    // Mantenemos modelos y materiales en localStorage temporalmente
-    const [modelos] = useState<ModeloHerreria[]>(() => JSON.parse(localStorage.getItem('bench_modelos') || '[]'));
-    const [materiales] = useState<Material[]>(() => JSON.parse(localStorage.getItem('bench_materiales') || '[]'));
+    const [modelos, setModelos] = useState<ModeloHerreria[]>([]);
+    const [materiales, setMateriales] = useState<Material[]>([]);
+    const [cargando, setCargando] = useState(true);
+    const [errorRed, setErrorRed] = useState<string | null>(null);
 
     const [obraActivaId, setObraActivaId] = useState<string>('');
+    const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // VIGILANTE DE FIREBASE: Sincroniza expedientes de obra en tiempo real
+    // VIGILANTES DE FIREBASE: Sincroniza obras, modelos y materiales en tiempo real
     useEffect(() => {
-        const desuscribir = onSnapshot(collection(db, 'obras'), (snapshot) => {
-            const obrasData = snapshot.docs.map(doc => doc.data() as Obra);
-            setObras(obrasData);
-        });
-        return () => desuscribir();
+        const manejarError = (origen: string) => (err: Error) => {
+            console.error(`Error escuchando ${origen}:`, err);
+            setErrorRed(`No se pudo sincronizar ${origen} desde la nube. Verifica tu conexión o permisos.`);
+            setCargando(false);
+        };
+
+        const desuscribirObras = onSnapshot(
+            collection(db, 'obras'),
+            (snapshot) => {
+                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
+                setObras(obrasData);
+                setErrorRed(null);
+                setCargando(false);
+            },
+            manejarError('obras')
+        );
+        const desuscribirModelos = onSnapshot(
+            collection(db, 'modelos'),
+            (snapshot) => {
+                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+                setModelos(modelosData);
+            },
+            manejarError('modelos')
+        );
+        const desuscribirMateriales = onSnapshot(
+            collection(db, 'materiales'),
+            (snapshot) => {
+                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+                setMateriales(materialesData);
+            },
+            manejarError('materiales')
+        );
+
+        return () => {
+            desuscribirObras();
+            desuscribirModelos();
+            desuscribirMateriales();
+            if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        };
     }, []);
 
     const obraActiva = obras.find(o => o.id === obraActivaId);
 
-    // FUNCIÓN MIGRADA A NUBE: Actualizar avances de taller y pagos
-    const actualizarAvance = async (elementoId: string, campo: 'cantFabricacion' | 'cantTerminados' | 'cantInstalados' | 'cantPagados', valor: number) => {
+    // FUNCIÓN CON ACTUALIZACIÓN OPTIMISTA + DEBOUNCE (500ms) PARA EVITAR ESCRITURAS POR TECLA
+    const actualizarAvance = (
+        elementoId: string,
+        campo: 'cantFabricacion' | 'cantTerminados' | 'cantInstalados' | 'cantPagados',
+        valor: number
+    ) => {
         if (!obraActiva) return;
-        
+        const valorSeguro = Number.isFinite(valor) && valor >= 0 ? valor : 0;
+
         const elementosActualizados = obraActiva.elementos.map(el =>
-            el.id === elementoId ? { ...el, [campo]: valor >= 0 ? valor : 0 } : el
+            el.id === elementoId ? { ...el, [campo]: valorSeguro } : el
         );
 
-        try {
-            await updateDoc(doc(db, 'obras', obraActiva.id), {
-                elementos: elementosActualizados
-            });
-        } catch (error) {
-            console.error("Error al actualizar avance de taller en la nube:", error);
-        }
+        // Actualización optimista local inmediata
+        setObras(prev =>
+            prev.map(o => (o.id === obraActiva.id ? { ...o, elementos: elementosActualizados } : o))
+        );
+
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        const obraIdTarget = obraActiva.id;
+        debounceTimerRef.current = setTimeout(async () => {
+            try {
+                await updateDoc(doc(db, 'obras', obraIdTarget), {
+                    elementos: elementosActualizados
+                });
+                setErrorRed(null);
+            } catch (error) {
+                console.error("Error al actualizar avance de taller en la nube:", error);
+                setErrorRed("No se pudo guardar el avance en la nube. Verifica tu conexión e intenta de nuevo.");
+            }
+        }, 500);
     };
 
     // Cálculos globales de la obra seleccionada
@@ -47,11 +98,25 @@ export default function DestajosTaller() {
 
     return (
         <div className="space-y-8">
+            {errorRed && (
+                <div className="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded-lg text-xs font-bold flex items-center justify-between">
+                    <span>⚠️ {errorRed}</span>
+                    <button type="button" onClick={() => setErrorRed(null)} className="text-red-500 hover:text-red-800 ml-3">✕</button>
+                </div>
+            )}
+
             {/* Selector de Obra */}
             <div className="bg-gray-900 p-4 rounded text-white flex gap-4 items-center shadow">
                 <h2 className="font-bold text-lg">Control de Taller y Nómina</h2>
-                <select className="flex-1 p-2 border border-gray-700 bg-gray-800 text-white rounded" value={obraActivaId} onChange={e => setObraActivaId(e.target.value)}>
-                    <option value="">-- Seleccione una Obra para controlar avances --</option>
+                <select
+                    className="flex-1 p-2 border border-gray-700 bg-gray-800 text-white rounded"
+                    value={obraActivaId}
+                    onChange={e => setObraActivaId(e.target.value)}
+                    disabled={cargando}
+                >
+                    <option value="">
+                        {cargando ? 'Cargando obras desde la nube...' : '-- Seleccione una Obra para controlar avances --'}
+                    </option>
                     {obras.map(o => <option key={o.id} value={o.id}>{o.nombre} ({o.cliente})</option>)}
                 </select>
             </div>

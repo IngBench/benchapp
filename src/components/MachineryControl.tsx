@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, doc, onSnapshot, setDoc, deleteDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 
 export interface Machine {
@@ -248,24 +248,6 @@ export const MachineryControl: React.FC = () => {
         setMachines(cloudList);
         localStorage.setItem(STORAGE_KEYS.MACHINES, JSON.stringify(cloudList));
         setCloudSynced(true);
-
-        // Migración automática de máquinas locales que no estén en la nube
-        try {
-          const saved = localStorage.getItem(STORAGE_KEYS.MACHINES);
-          if (saved) {
-            const localList: Machine[] = JSON.parse(saved);
-            if (Array.isArray(localList)) {
-              for (const lm of localList) {
-                if (lm.numero && !cloudList.some(cm => cm.numero === lm.numero || cm.id === lm.id)) {
-                  const newId = lm.id || `mach-${lm.numero}-${Date.now()}`;
-                  await setDoc(doc(db, 'maquinaria_equipos', newId), { ...lm, id: newId });
-                }
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('Error en migración local de máquinas:', e);
-        }
       }
     }, (error) => {
       console.error('Error escuchando maquinaria_equipos en Firestore:', error);
@@ -459,13 +441,13 @@ export const MachineryControl: React.FC = () => {
     };
 
     try {
-      // 1. Guardar registro diario en Firestore
-      await setDoc(doc(db, 'maquinaria_registros', newLogId), newLog);
-
-      // 2. Actualizar el horómetro de la máquina en Firestore
-      await updateDoc(doc(db, 'maquinaria_equipos', activeDailyMachine.id), {
+      // Escritura atómica: registro diario + actualización de horómetro juntos en un writeBatch
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'maquinaria_registros', newLogId), newLog);
+      batch.update(doc(db, 'maquinaria_equipos', activeDailyMachine.id), {
         currentHours: parsedFinalHours,
       });
+      await batch.commit();
 
       setTicketNumber('');
       setFuelLiters('');

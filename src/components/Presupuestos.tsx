@@ -93,25 +93,48 @@ export default function Presupuestos() {
 
     // Formato de impresión PDF ('presupuesto' | 'materiales')
     const [formatoImpresion, setFormatoImpresion] = useState<'presupuesto' | 'materiales'>('presupuesto');
+    const [cargandoPresupuestos, setCargandoPresupuestos] = useState(true);
 
-    // VIGILANTES DE FIREBASE (Escuchan en tiempo real)
+    // VIGILANTES DE FIREBASE (Escuchan en tiempo real con manejo de errores)
     useEffect(() => {
-        const desuscribirPresupuestos = onSnapshot(collection(db, 'presupuestos'), (snapshot) => {
-            const presupuestosData = snapshot.docs.map(doc => doc.data() as Presupuesto);
-            setPresupuestos(presupuestosData);
-        });
-        const desuscribirModelos = onSnapshot(collection(db, 'modelos'), (snapshot) => {
-            const modelosData = snapshot.docs.map(doc => doc.data() as ModeloHerreria);
-            setModelos(modelosData);
-        });
-        const desuscribirMateriales = onSnapshot(collection(db, 'materiales'), (snapshot) => {
-            const materialesData = snapshot.docs.map(doc => doc.data() as Material);
-            setMateriales(materialesData);
-        });
-        const desuscribirObras = onSnapshot(collection(db, 'obras'), (snapshot) => {
-            const obrasData = snapshot.docs.map(doc => doc.data() as Obra);
-            setObras(obrasData);
-        });
+        const onErr = (col: string) => (err: Error) => {
+            console.error(`Error escuchando ${col} en Presupuestos:`, err);
+            if (col === 'presupuestos') setCargandoPresupuestos(false);
+        };
+
+        const desuscribirPresupuestos = onSnapshot(
+            collection(db, 'presupuestos'),
+            (snapshot) => {
+                const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
+                setPresupuestos(presupuestosData);
+                setCargandoPresupuestos(false);
+            },
+            onErr('presupuestos')
+        );
+        const desuscribirModelos = onSnapshot(
+            collection(db, 'modelos'),
+            (snapshot) => {
+                const modelosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+                setModelos(modelosData);
+            },
+            onErr('modelos')
+        );
+        const desuscribirMateriales = onSnapshot(
+            collection(db, 'materiales'),
+            (snapshot) => {
+                const materialesData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+                setMateriales(materialesData);
+            },
+            onErr('materiales')
+        );
+        const desuscribirObras = onSnapshot(
+            collection(db, 'obras'),
+            (snapshot) => {
+                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
+                setObras(obrasData);
+            },
+            onErr('obras')
+        );
 
         return () => {
             desuscribirPresupuestos();
@@ -121,13 +144,17 @@ export default function Presupuestos() {
         };
     }, []);
 
-    // Mantener sincronizado el presupuesto activo con la nube
+    // Mantener sincronizado el presupuesto activo con la nube (limpia si fue eliminado remotamente)
     useEffect(() => {
         if (presupuestoActivo) {
             const act = presupuestos.find(p => p.id === presupuestoActivo.id);
-            if (act) setPresupuestoActivo(act);
+            if (act) {
+                setPresupuestoActivo(act);
+            } else if (!cargandoPresupuestos) {
+                setPresupuestoActivo(null);
+            }
         }
-    }, [presupuestos]);
+    }, [presupuestos, cargandoPresupuestos]);
 
     // Cuando selecciona una Obra en el formulario, autocompletar desarrollo y cliente
     const manejarSeleccionObra = (obraId: string) => {

@@ -12,6 +12,7 @@ export default function Inventario() {
 
     const [obraActivaId, setObraActivaId] = useState<string>('');
     const [mostrarCatalogo, setMostrarCatalogo] = useState(false);
+    const [guardandoFactura, setGuardandoFactura] = useState(false);
 
     // Estados para la carga de facturas completas (Multi-partida)
     const [facturaActiva, setFacturaActiva] = useState('');
@@ -21,18 +22,34 @@ export default function Inventario() {
 
     // VIGILANTES DE FIREBASE
     useEffect(() => {
-        const desuscribirObras = onSnapshot(collection(db, 'obras'), (snapshot) => {
-            const obrasData = snapshot.docs.map(doc => doc.data() as Obra);
-            setObras(obrasData);
-        });
-        const desuscribirMateriales = onSnapshot(collection(db, 'materiales'), (snapshot) => {
-            const matData = snapshot.docs.map(doc => doc.data() as Material);
-            setMateriales(matData);
-        });
-        const desuscribirModelos = onSnapshot(collection(db, 'modelos'), (snapshot) => {
-            const modData = snapshot.docs.map(doc => doc.data() as ModeloHerreria);
-            setModelos(modData);
-        });
+        const onErr = (col: string) => (err: Error) => {
+            console.error(`Error escuchando ${col} en Inventario:`, err);
+        };
+
+        const desuscribirObras = onSnapshot(
+            collection(db, 'obras'),
+            (snapshot) => {
+                const obrasData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Obra));
+                setObras(obrasData);
+            },
+            onErr('obras')
+        );
+        const desuscribirMateriales = onSnapshot(
+            collection(db, 'materiales'),
+            (snapshot) => {
+                const matData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Material));
+                setMateriales(matData);
+            },
+            onErr('materiales')
+        );
+        const desuscribirModelos = onSnapshot(
+            collection(db, 'modelos'),
+            (snapshot) => {
+                const modData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as ModeloHerreria));
+                setModelos(modData);
+            },
+            onErr('modelos')
+        );
 
         return () => {
             desuscribirObras();
@@ -69,6 +86,7 @@ export default function Inventario() {
 
     // Detonar la entrada masiva al almacén
     const guardarFacturaCompleta = async () => {
+        if (guardandoFactura) return;
         if (!obraActivaId || !facturaActiva || partidasFactura.length === 0) {
             alert('Ingresa el folio de la factura y al menos una partida de material para afectar el inventario.');
             return;
@@ -88,6 +106,7 @@ export default function Inventario() {
 
         const comprasActualizadas = [...(obraActual.compras || []), ...nuevasCompras];
 
+        setGuardandoFactura(true);
         try {
             await updateDoc(doc(db, 'obras', obraActivaId), {
                 compras: comprasActualizadas
@@ -99,6 +118,8 @@ export default function Inventario() {
         } catch (error) {
             console.error('Error al registrar factura en la nube:', error);
             alert('Hubo un error al sincronizar la compra con el servidor.');
+        } finally {
+            setGuardandoFactura(false);
         }
     };
 

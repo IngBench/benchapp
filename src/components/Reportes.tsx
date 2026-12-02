@@ -78,29 +78,54 @@ export const Reportes: React.FC = () => {
   });
   const [fechaHasta, setFechaHasta] = useState<string>(todayStr);
 
-  // Suscripción a Firestore en tiempo real
+  const [errorRed, setErrorRed] = useState<string | null>(null);
+
+  // Suscripción a Firestore en tiempo real con manejo de errores
   useEffect(() => {
-    const unsubMachines = onSnapshot(collection(db, 'maquinaria_equipos'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Machine));
-      list.sort((a, b) => a.numero - b.numero);
-      setMachines(list);
-    });
-
-    const unsubLogs = onSnapshot(collection(db, 'maquinaria_registros'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyLog));
-      setDailyLogs(list);
+    const manejarError = (origen: string) => (err: Error) => {
+      console.error(`Error escuchando ${origen} en Reportes:`, err);
+      setErrorRed(`No se pudo cargar ${origen} desde la nube. Verifica tu conexión o permisos.`);
       setLoading(false);
-    });
+    };
 
-    const unsubLocations = onSnapshot(collection(db, 'maquinaria_ubicaciones'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MachineryLocation));
-      setLocations(list);
-    });
+    const unsubMachines = onSnapshot(
+      collection(db, 'maquinaria_equipos'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as Machine));
+        list.sort((a, b) => a.numero - b.numero);
+        setMachines(list);
+      },
+      manejarError('maquinaria_equipos')
+    );
 
-    const unsubOperators = onSnapshot(collection(db, 'maquinaria_operadores'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Operator));
-      setOperators(list);
-    });
+    const unsubLogs = onSnapshot(
+      collection(db, 'maquinaria_registros'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as DailyLog));
+        setDailyLogs(list);
+        setErrorRed(null);
+        setLoading(false);
+      },
+      manejarError('maquinaria_registros')
+    );
+
+    const unsubLocations = onSnapshot(
+      collection(db, 'maquinaria_ubicaciones'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as MachineryLocation));
+        setLocations(list);
+      },
+      manejarError('maquinaria_ubicaciones')
+    );
+
+    const unsubOperators = onSnapshot(
+      collection(db, 'maquinaria_operadores'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as Operator));
+        setOperators(list);
+      },
+      manejarError('maquinaria_operadores')
+    );
 
     return () => {
       unsubMachines();
@@ -425,6 +450,12 @@ export const Reportes: React.FC = () => {
 
   return (
     <div className="space-y-6 text-gray-900 print:text-black">
+      {errorRed && (
+        <div className="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between print:hidden">
+          <span>⚠️ {errorRed}</span>
+          <button type="button" onClick={() => setErrorRed(null)} className="text-red-500 hover:text-red-800 ml-3">✕</button>
+        </div>
+      )}
       {/* ======================================================================== */}
       {/* 1. CABECERA Y SELECTOR DE MÓDULOS DE REPORTES (PANTALLA) */}
       {/* ======================================================================== */}
