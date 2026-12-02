@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
+import { calcularFinanzasPartidaUtil, calcularTotalPresupuestoUtil } from '../utils/pricing';
 import type { ModeloHerreria, Presupuesto, PartidaPresupuesto, MaterialRequerido } from '../types';
 
 export default function Presupuestos() {
@@ -1045,41 +1046,15 @@ export default function Presupuestos() {
         }
     };
 
-    // MOTOR FINANCIERO
-    const calcularFinanzasPartida = (partida: PartidaPresupuesto, precioGlobalFijado?: number) => {
-        const mod = modelos.find(m => m.id === partida.modeloId);
-        let kgTotales = 0;
-        let sumaCostoMaterialesBase = 0;
-
-        mod?.receta.forEach(req => {
-            const mat = materiales.find(m => m.id === req.materialId);
-            if (mat) {
-                kgTotales += (req.cantidadMetros * mat.pesoPorMetro);
-                const longVenta = mat.longitudTramo || 6;
-                const precioTramo = presupuestoActivo?.preciosMateriales?.find(p => p.materialId === mat.id)?.precioTramo || 0;
-                const proporcionTramo = req.cantidadMetros / longVenta;
-                sumaCostoMaterialesBase += (proporcionTramo * precioTramo);
-            }
-        });
-
-        const costoMas10 = sumaCostoMaterialesBase * 1.10;
-        const costoMasiva = costoMas10 * 1.16;
-        const formulaTotalAcero = costoMasiva * 2.30;
-        const precioKgCalculado = kgTotales > 0 ? (formulaTotalAcero / kgTotales) : 0;
-        const precioKgFinal = (precioGlobalFijado && precioGlobalFijado > 0) ? precioGlobalFijado : precioKgCalculado;
-        const precioAceroVenta = kgTotales * precioKgFinal;
-
-        const m2Pintura = (partida.largo * partida.ancho) * 2;
-        let costoPintura = 0;
-        if (partida.tipoPintura === 'Esmalte') costoPintura = m2Pintura * 225.40;
-        else if (partida.tipoPintura === 'Electroestática') costoPintura = m2Pintura * 350.00;
-
-        const subtotalUnitario = precioAceroVenta + costoPintura;
-        const precioUnitarioFinal = subtotalUnitario * 1.16;
-        const precioKgCliente = kgTotales > 0 ? (precioUnitarioFinal / kgTotales) : 0;
-
-        return { kgTotales, precioKgCalculado, precioKgFinal, precioKgCliente, m2Pintura, costoPintura, subtotalUnitario, precioUnitarioFinal };
-    };
+    // MOTOR FINANCIERO ÚNICO (src/utils/pricing.ts)
+    const calcularFinanzasPartida = (partida: PartidaPresupuesto, precioGlobalFijado?: number) =>
+        calcularFinanzasPartidaUtil(
+            partida,
+            modelos,
+            materiales,
+            presupuestoActivo?.preciosMateriales,
+            precioGlobalFijado
+        );
 
     // EXPORTAR A EXCEL (CSV)
     const exportarExcel = () => {
@@ -1123,36 +1098,9 @@ export default function Presupuestos() {
         document.body.removeChild(link);
     };
 
-    // Calcular gran total de un presupuesto para mostrar en tarjeta
-    const calcularTotalPresupuesto = (p: Presupuesto) => {
-        let total = 0;
-        p.partidas.forEach(partida => {
-            const mod = modelos.find(m => m.id === partida.modeloId);
-            let kg = 0;
-            let sumaMateriales = 0;
-            mod?.receta.forEach(req => {
-                const mat = materiales.find(m => m.id === req.materialId);
-                if (mat) {
-                    kg += req.cantidadMetros * mat.pesoPorMetro;
-                    const longV = mat.longitudTramo || 6;
-                    const pr = p.preciosMateriales?.find(pm => pm.materialId === mat.id)?.precioTramo || 0;
-                    sumaMateriales += (req.cantidadMetros / longV) * pr;
-                }
-            });
-            const costoAcero = (p.precioGlobalKg && p.precioGlobalKg > 0)
-                ? (kg * p.precioGlobalKg)
-                : (sumaMateriales * 1.10 * 1.16 * 2.30);
-
-            const m2P = (partida.largo * partida.ancho) * 2;
-            let costoPint = 0;
-            if (partida.tipoPintura === 'Esmalte') costoPint = m2P * 225.40;
-            else if (partida.tipoPintura === 'Electroestática') costoPint = m2P * 350.00;
-
-            const unitario = (costoAcero + costoPint) * 1.16;
-            total += unitario * (partida.cantidad * partida.modulos);
-        });
-        return total;
-    };
+    // Calcular gran total de un presupuesto reutilizando el motor financiero único
+    const calcularTotalPresupuesto = (p: Presupuesto) =>
+        calcularTotalPresupuestoUtil(p, modelos, materiales);
 
     // Filtrar presupuestos en el listado
     const presupuestosFiltrados = presupuestos.filter(p => {
@@ -2258,7 +2206,7 @@ export default function Presupuestos() {
                                     <select
                                         className="w-full p-2 border border-purple-300 rounded text-sm bg-purple-50 font-semibold"
                                         value={tipoPintura}
-                                        onChange={e => setTipoPintura(e.target.value as any)}
+                                        onChange={e => setTipoPintura(e.target.value as 'Esmalte' | 'Electroestática' | 'Ninguna')}
                                     >
                                         <option value="Ninguna">Sin Pintura</option>
                                         <option value="Esmalte">Esmalte ($225.40/m²)</option>

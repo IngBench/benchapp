@@ -11,6 +11,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import Login from './components/Login';
 import { ErpDataProvider } from './context/ErpDataContext';
+import { getErrorCode } from './utils/errors';
 import { type UsuarioERP, type ModuloApp } from './types';
 
 // Code Splitting: carga bajo demanda de cada módulo del ERP
@@ -136,17 +137,18 @@ export default function App() {
       setPassActual('');
       setPassNueva('');
       setPassConfirmar('');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error al cambiar contraseña:', err);
+      const code = getErrorCode(err);
       if (
-        err.code === 'auth/wrong-password' ||
-        err.code === 'auth/invalid-credential' ||
-        err.code === 'auth/invalid-login-credentials'
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/invalid-login-credentials'
       ) {
         setErrorPass('La contraseña actual es incorrecta. Por favor verifica e intenta nuevamente.');
-      } else if (err.code === 'auth/weak-password') {
-        setErrorPass('La nueva contraseña es demasiado corta o débil. Debe tener al menos 6 caracteres.');
-      } else if (err.code === 'auth/too-many-requests') {
+      } else if (code === 'auth/weak-password') {
+        setErrorPass('La nueva contraseña es demasiado corta o débil. Debe tener al menos 8 caracteres.');
+      } else if (code === 'auth/too-many-requests') {
         setErrorPass('Demasiados intentos fallidos. Por seguridad, espera unos minutos antes de reintentar.');
       } else {
         setErrorPass('No se pudo actualizar la contraseña. Verifica que tu contraseña actual sea correcta.');

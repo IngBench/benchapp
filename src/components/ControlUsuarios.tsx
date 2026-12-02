@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { db, auth, registrarNuevoUsuarioAuth } from '../firebase';
+import { getErrorCode, getErrorMessage } from '../utils/errors';
 import {
     LISTA_MODULOS,
     PERMISOS_DEFAULT,
@@ -176,9 +177,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
             try {
                 await sendPasswordResetEmail(auth, email);
                 alert(`¡Correo enviado! Se envió un enlace seguro a ${email} para restablecer la contraseña.`);
-            } catch (error: any) {
+            } catch (error: unknown) {
                 console.error('Error al enviar correo de recuperación:', error);
-                alert(`Error al enviar correo: ${error.message || 'Intenta de nuevo.'}`);
+                alert(`Error al enviar correo: ${getErrorMessage(error, 'Intenta de nuevo.')}`);
             }
         }
     };
@@ -233,8 +234,8 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
             try {
                 const userAuth = await registrarNuevoUsuarioAuth(emailTrim, nuevoPassword);
                 uidFinal = userAuth.uid;
-            } catch (authError: any) {
-                if (authError.code === 'auth/email-already-in-use') {
+            } catch (authError: unknown) {
+                if (getErrorCode(authError) === 'auth/email-already-in-use') {
                     setGuardando(false);
                     setErrorFormulario(
                         'Este correo ya existe en Firebase Authentication. Por seguridad no se crea un ID temporal. Elimina la cuenta previa en Firebase Console > Authentication > Users o solicita al usuario su UID real para vincularlo.'
@@ -272,10 +273,10 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
             setModalCrear(false);
             setGuardando(false);
             alert(`¡Usuario "${nombreTrim}" creado exitosamente! Ya puede iniciar sesión con su correo y contraseña.`);
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error('Error al crear usuario:', error);
             setGuardando(false);
-            setErrorFormulario(error.message || 'Error al crear usuario en el servidor.');
+            setErrorFormulario(getErrorMessage(error, 'Error al crear usuario en el servidor.'));
         }
     };
 

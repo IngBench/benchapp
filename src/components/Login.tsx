@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { auth } from '../firebase';
+import { getErrorCode } from '../utils/errors';
 
 export default function Login() {
   const [correo, setCorreo] = useState('');
@@ -21,11 +22,12 @@ export default function Login() {
     setCargando(true);
     try {
       await signInWithEmailAndPassword(auth, correo.trim(), password);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error de login:', err);
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+      const code = getErrorCode(err);
+      if (code === 'auth/user-not-found' || code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
         setError('Correo electrónico o contraseña incorrectos.');
-      } else if (err.code === 'auth/too-many-requests') {
+      } else if (code === 'auth/too-many-requests') {
         setError('Demasiados intentos fallidos. Intenta más tarde o recupera tu contraseña.');
       } else {
         setError('No se pudo iniciar sesión. Verifica tus credenciales.');
@@ -52,14 +54,15 @@ export default function Login() {
       setMensajeExito(
         `Si existe una cuenta registrada para "${correo.trim()}", recibirás un correo con instrucciones para restablecer tu contraseña. Revisa tu bandeja de entrada o carpeta de spam.`
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error enviando recuperación:', err);
-      if (err.code === 'auth/user-not-found') {
+      const code = getErrorCode(err);
+      if (code === 'auth/user-not-found') {
         // Evitar enumeración de cuentas: mismo mensaje genérico
         setMensajeExito(
           `Si existe una cuenta registrada para "${correo.trim()}", recibirás un correo con instrucciones para restablecer tu contraseña. Revisa tu bandeja de entrada o carpeta de spam.`
         );
-      } else if (err.code === 'auth/invalid-email') {
+      } else if (code === 'auth/invalid-email') {
         setError('El formato del correo electrónico no es válido.');
       } else {
         setError('Ocurrió un error al procesar la solicitud. Intenta nuevamente.');

@@ -1,52 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { collection, onSnapshot, query, where, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
-
-export interface Machine {
-  id: string;
-  numero: number;
-  name: string;
-  marca: string;
-  modelo: string;
-  anio: number;
-  type: string;
-  currentHours: number;
-}
-
-export interface Operator {
-  id: string;
-  name: string;
-  age: number;
-  nss: string;
-  phone: string;
-}
-
-export interface MachineryLocation {
-  id: string;
-  name: string;
-  client?: string;
-  city?: string;
-  notes?: string;
-}
-
-export interface DailyLog {
-  id: string;
-  date: string; // YYYY-MM-DD
-  locationId?: string;
-  locationName: string;
-  machineId: string;
-  machineName: string;
-  operatorId?: string;
-  operatorName?: string;
-  ticketNumber?: string;
-  fuelLiters: number;
-  initialHours: number;
-  finalHours: number;
-  hoursWorked: number;
-  extraHours: number;
-  billingNotes: string;
-  createdAt: string;
-}
+import type { Machine, Operator, MachineryLocation, DailyLog } from '../types';
+export type { Machine, Operator, MachineryLocation, DailyLog };
 
 type PeriodoPreset = 'hoy' | 'semana' | 'mes' | 'ultimos30' | 'personalizado' | 'historico';
 type AgrupacionTipo = 'dia' | 'semana' | 'mes';

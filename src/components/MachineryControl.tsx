@@ -1,62 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
-
-export interface Machine {
-  id: string;
-  numero: number; // Número único de la máquina (1, 2, 3...)
-  name: string;
-  marca: string;
-  modelo: string;
-  anio: number;
-  type: string;
-  currentHours: number;
-}
-
-export interface Operator {
-  id: string;
-  name: string;
-  age: number;
-  nss: string;
-  phone: string;
-}
-
-export interface MachineryLocation {
-  id: string;
-  name: string; // Nombre del frente u obra (ej. "Parques del Palmar")
-  client?: string; // Cliente o desarrollador
-  city?: string; // Ubicación, municipio o dirección
-  notes?: string; // Notas adicionales
-}
-
-export interface DailyLog {
-  id: string;
-  date: string;
-  locationId?: string;
-  locationName: string; // Ubicación / Obra donde laboró la máquina
-  machineId: string;
-  machineName: string;
-  operatorId?: string;
-  operatorName?: string;
-  ticketNumber?: string; // No. de Vale / Folio de Campo
-  fuelLiters: number;
-  initialHours: number;
-  finalHours: number;
-  hoursWorked: number; // Total horas = finalHours - initialHours
-  extraHours: number; // Horas extraordinarias identificadas para cobro
-  billingNotes: string;
-  createdAt: string;
-}
-
-export interface MaintenanceLog {
-  id: string;
-  date: string;
-  machineId: string;
-  machineName: string;
-  hoursAtService: number;
-  description: string;
-  createdAt: string;
-}
+import type { Machine, Operator, MachineryLocation, DailyLog, MaintenanceLog } from '../types';
+export type { Machine, Operator, MachineryLocation, DailyLog, MaintenanceLog };
 
 const DEFAULT_LOCATIONS: MachineryLocation[] = [
   {

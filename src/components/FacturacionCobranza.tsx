@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
+import { getErrorMessage } from '../utils/errors';
 import type { Obra } from '../types';
 
 // ============================================================================
@@ -43,7 +44,7 @@ export interface Invoice {
 // FUNCIONES AUXILIARES PARA LECTURA Y CONVERSIÓN DE EXCEL
 // ============================================================================
 
-export const parseExcelDate = (val: any): string => {
+export const parseExcelDate = (val: unknown): string => {
   if (!val && val !== 0) return '';
   if (val instanceof Date) {
     // Usar métodos UTC para evitar desfase de -1 día por zonas horarias locales
@@ -99,7 +100,7 @@ export const parseExcelDate = (val: any): string => {
   return '';
 };
 
-export const parseExcelNumber = (val: any): number => {
+export const parseExcelNumber = (val: unknown): number => {
   if (val === null || val === undefined || val === '') return 0;
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
   if (typeof val === 'string') {
@@ -583,9 +584,9 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
       await subirFacturasAFirestore(invoices);
       setExitoForm(`¡Se sincronizaron ${invoices.length} facturas con la nube! Ahora estarán visibles en todas las computadoras.`);
       setTimeout(() => setExitoForm(null), 5000);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error sincronizando facturas a la nube:', err);
-      alert('Error al sincronizar con la nube: ' + (err.message || 'Intente nuevamente'));
+      alert('Error al sincronizar con la nube: ' + getErrorMessage(err, 'Intente nuevamente'));
     } finally {
       setSincronizandoNube(false);
     }
@@ -2694,7 +2695,7 @@ export default function FacturacionCobranza({ esAdmin = false }: FacturacionCobr
               </label>
               <select
                 value={filtroEstatus}
-                onChange={(e) => setFiltroEstatus(e.target.value as any)}
+                onChange={(e) => setFiltroEstatus(e.target.value as 'Todos' | EstatusFactura)}
                 className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-800 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-600 focus:outline-none transition-colors cursor-pointer"
               >
                 <option value="Todos">📁 Todos ({conteoEstatus.todos})</option>
