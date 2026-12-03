@@ -35,6 +35,57 @@ export default function Presupuestos() {
         return unicas.length > 0 ? unicas : ['PARTIDA 1'];
     };
 
+    // Helper para priorizar los perfiles que aparecen en el panel "1. Precios Base" del presupuesto activo
+    const renderOpcionesPerfiles = (incluirTramo = false) => {
+        const formatLabel = (m: (typeof materiales)[number]) =>
+            incluirTramo
+                ? `${m.nombre} (${m.pesoPorMetro} kg/ml • Tramo ${m.longitudTramo || 6}m)`
+                : `${m.nombre} (${m.pesoPorMetro} kgs/ml)`;
+
+        const idsEnPresupuesto = new Set<string>();
+        const enPresupuesto: typeof materiales = [];
+
+        if (presupuestoActivo?.preciosMateriales?.length) {
+            presupuestoActivo.preciosMateriales.forEach(pm => {
+                const mat = materiales.find(m => m.id === pm.materialId);
+                if (mat && !idsEnPresupuesto.has(mat.id)) {
+                    idsEnPresupuesto.add(mat.id);
+                    enPresupuesto.push(mat);
+                }
+            });
+        }
+
+        if (enPresupuesto.length === 0) {
+            return materiales.map(m => (
+                <option key={m.id} value={m.id}>
+                    {formatLabel(m)}
+                </option>
+            ));
+        }
+
+        const resto = materiales.filter(m => !idsEnPresupuesto.has(m.id));
+        return (
+            <>
+                <optgroup label="⭐ Perfiles en uso en este presupuesto">
+                    {enPresupuesto.map(m => (
+                        <option key={m.id} value={m.id}>
+                            {formatLabel(m)}
+                        </option>
+                    ))}
+                </optgroup>
+                {resto.length > 0 && (
+                    <optgroup label="📋 Todos los demás perfiles">
+                        {resto.map(m => (
+                            <option key={m.id} value={m.id}>
+                                {formatLabel(m)}
+                            </option>
+                        ))}
+                    </optgroup>
+                )}
+            </>
+        );
+    };
+
     // Control de múltiples Partidas / Prototipos (ej. TULIPAN PB, TULIPAN PA, TULIPAN 1ER NIVEL)
     const [partidaSeleccionada, setPartidaSeleccionada] = useState<string>('');
     const [modalAgregarPartida, setModalAgregarPartida] = useState(false);
@@ -634,11 +685,7 @@ export default function Presupuestos() {
                                     onChange={e => setNuevoInsumoMatId(e.target.value)}
                                 >
                                     <option value="">-- Selecciona perfil de acero... --</option>
-                                    {materiales.map(m => (
-                                        <option key={m.id} value={m.id}>
-                                            {m.nombre} ({m.pesoPorMetro} kg/ml • Tramo {m.longitudTramo || 6}m)
-                                        </option>
-                                    ))}
+                                    {renderOpcionesPerfiles(true)}
                                 </select>
                                 <div className="w-28 flex items-center gap-1">
                                     <input
@@ -2063,11 +2110,7 @@ export default function Presupuestos() {
                                         onChange={e => setTempMatId(e.target.value)}
                                     >
                                         <option value="">Selecciona Perfil de Acero...</option>
-                                        {materiales.map(m => (
-                                            <option key={m.id} value={m.id}>
-                                                {m.nombre} ({m.pesoPorMetro} kgs/ml)
-                                            </option>
-                                        ))}
+                                        {renderOpcionesPerfiles(false)}
                                     </select>
                                     <input
                                         type="number"
