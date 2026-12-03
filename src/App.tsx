@@ -524,7 +524,14 @@ export default function App() {
               )}
               {activeView === 'almacen' && <Inventario />}
               {activeView === 'catalogo' && <ModelosHerreria />}
-              {activeView === 'fabricacion' && <DestajosTaller />}
+              {activeView === 'fabricacion' && (
+                <DestajosTaller
+                  esAdmin={perfilUsuario.rol === 'Administrador'}
+                  puedeEditarPrecioDestajo={
+                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
+                  }
+                />
+              )}
               {activeView === 'materiales' && <CatalogoMateriales />}
               {activeView === 'maquinaria' && <MachineryControl />}
               {activeView === 'reportes' && <Reportes />}

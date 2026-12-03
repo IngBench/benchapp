@@ -18,16 +18,52 @@ export interface ModeloHerreria {
     imagenBase64?: string;
 }
 
+export type EtapaProduccion =
+    | 'en_fabricacion'
+    | 'terminados'
+    | 'en_pintura'
+    | 'por_instalar'
+    | 'instalados';
+
+export interface MovimientoProduccion {
+    id: string;
+    etapa: EtapaProduccion;
+    cantidad: number;
+    fecha: string;
+}
+
+export interface PartidaContratoObra {
+    id: string;
+    lote?: string;
+    nombrePartida?: string;
+    modeloId?: string;
+    codigo?: string;
+    descripcion: string;
+    unidad: string;
+    cantidad: number;
+    precioUnitarioAutorizado: number;
+    importe: number;
+}
+
 export interface ElementoObra {
     id: string;
     modeloId: string;
     cantidad: number;
-    // Nuevos campos de control de taller y nómina
+    // Campos existentes de control de taller y nómina
     cantFabricacion?: number;
     cantTerminados?: number;
     cantInstalados?: number;
     cantPagados?: number;
     precioDestajoManual?: number;
+    // Nuevos campos para flujo por etapas, pintura, fechas y lotes parciales
+    fechaInicioFab?: string;
+    fechaTerminoFab?: string;
+    cantEnPintura?: number;
+    fechaEnvioPintura?: string;
+    cantPorInstalar?: number;
+    fechaRecogidoPintura?: string;
+    fechaInstalacion?: string;
+    movimientos?: MovimientoProduccion[];
 }
 
 export interface PrecioFactura {
@@ -58,6 +94,7 @@ export interface Obra {
     elementos: ElementoObra[];
     preciosFactura: PrecioFactura[];
     compras: CompraMaterial[];
+    catalogoAutorizado?: PartidaContratoObra[];
 }
 
 export interface PrecioMaterialPresupuesto {
@@ -124,7 +161,13 @@ export interface PermisosUsuario {
     usuarios: boolean;
 }
 
-export type RolUsuario = 'Administrador' | 'Cotizador' | 'Residente' | 'Taller' | 'Personalizado';
+export type RolUsuario =
+    | 'Administrador'
+    | 'Administración'
+    | 'Cotizador'
+    | 'Residente'
+    | 'Taller'
+    | 'Personalizado';
 
 export interface UsuarioERP {
     id: string; // UID de Firebase Auth o ID del documento

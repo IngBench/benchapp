@@ -1,74 +1,85 @@
-import { useState, useEffect, useRef } from 'react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, deleteField } from 'firebase/firestore';
+import { useState, useEffect, useMemo, Fragment } from 'react';
+import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
-import { compressImageToBase64 } from '../utils/imageCompressor';
+import { calcularFinanzasPartidaUtil } from '../utils/pricing';
 import { getErrorMessage } from '../utils/errors';
-import type { Obra, ModeloHerreria, MaterialRequerido, Presupuesto } from '../types';
+import type {
+  Obra,
+  Presupuesto,
+  PartidaContratoObra,
+  ElementoObra,
+  PrecioFactura,
+} from '../types';
 
 export default function Obras() {
-  // ESTADOS COMPARTIDOS DESDE CONTEXTO ERP (evita listeners duplicados de obras/modelos/materiales)
+  // ESTADOS COMPARTIDOS DESDE CONTEXTO ERP
   const { obras, modelos, materiales, cargandoObras: cargando, errorDatos } = useErpData();
   const [presupuestos, setPresupuestos] = useState<Presupuesto[]>([]);
   const [errorRed, setErrorRed] = useState<string | null>(null);
+  const [exitoMsg, setExitoMsg] = useState<string | null>(null);
   const [guardandoObra, setGuardandoObra] = useState(false);
+  const [guardandoCatalogo, setGuardandoCatalogo] = useState(false);
 
   const [obraActiva, setObraActiva] = useState<Obra | null>(null);
-  const debounceCantidadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const debouncePrecioRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Formulario para Crear / Editar Obra
   const [formData, setFormData] = useState({
-    nombre: "", cliente: "", descripcion: "", ubicacion: "",
-    contrato: "", montoSubtotal: "", fechaInicio: "", fechaFin: "", residente: ""
+    nombre: '',
+    cliente: '',
+    descripcion: '',
+    ubicacion: '',
+    contrato: '',
+    montoSubtotal: '',
+    fechaInicio: '',
+    fechaFin: '',
+    residente: '',
   });
 
   const [modalEditarObra, setModalEditarObra] = useState(false);
   const [editandoObraId, setEditandoObraId] = useState<string | null>(null);
-  
-  const [modeloSeleccionado, setModeloSeleccionado] = useState("");
-  const [cantidadModelo, setCantidadModelo] = useState("");
-  const [mostrarAltaModelo, setMostrarAltaModelo] = useState(false);
-  const [nuevoModNombre, setNuevoModNombre] = useState("");
-  const [nuevoModReceta, setNuevoModReceta] = useState<MaterialRequerido[]>([]);
-  const [tempMatId, setTempMatId] = useState("");
-  const [tempMatCant, setTempMatCant] = useState("");
-  const [tipoImpresion, setTipoImpresion] = useState<'cliente' | 'taller' | null>(null);
 
-  // Acordeón de desglose, carga de imagen y lightbox
-  const [expandedElementoId, setExpandedElementoId] = useState<string | null>(null);
-  const [subiendoImagenModeloId, setSubiendoImagenModeloId] = useState<string | null>(null);
-  const [errorImagenModelo, setErrorImagenModelo] = useState<{ modeloId: string; mensaje: string } | null>(null);
+  // Formulario para Agregar / Editar Concepto del Catálogo Autorizado
+  const [editandoPartidaId, setEditandoPartidaId] = useState<string | null>(null);
+  const [formPartida, setFormPartida] = useState({
+    nombrePartida: '',
+    lote: '',
+    codigo: '',
+    modeloId: '',
+    descripcion: '',
+    unidad: 'PZA',
+    cantidad: '1',
+    precioUnitarioAutorizado: '',
+  });
+
+  // Selector para importar desde presupuesto
+  const [presupuestoImportarId, setPresupuestoImportarId] = useState('');
+  const [imprimiendoCliente, setImprimiendoCliente] = useState(false);
   const [imagenLightbox, setImagenLightbox] = useState<{ src: string; titulo: string } | null>(null);
 
   useEffect(() => {
     if (errorDatos) setErrorRed(errorDatos);
   }, [errorDatos]);
 
-  // VIGILANTE DE FIREBASE SOLO PARA PRESUPUESTOS VINCULADOS
+  // Escucha de presupuestos para importación al contrato
   useEffect(() => {
     const desuscribirPresupuestos = onSnapshot(
       collection(db, 'presupuestos'),
       (snapshot) => {
-        const presupuestosData = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as Presupuesto));
+        const presupuestosData = snapshot.docs.map((d) => ({ ...d.data(), id: d.id } as Presupuesto));
         setPresupuestos(presupuestosData);
       },
       (err) => {
         console.error('Error escuchando presupuestos en Obras:', err);
       }
     );
-
-    return () => {
-      desuscribirPresupuestos();
-      if (debounceCantidadRef.current) clearTimeout(debounceCantidadRef.current);
-      if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);
-    };
+    return () => desuscribirPresupuestos();
   }, []);
 
-  // Mantener actualizada la vista de la obra activa si hay cambios o borrado remoto
+  // Mantener sincronizada la obra activa
   useEffect(() => {
     if (obraActiva) {
-      const actualizada = obras.find(o => o.id === obraActiva.id);
+      const actualizada = obras.find((o) => o.id === obraActiva.id);
       if (actualizada) {
         setObraActiva(actualizada);
       } else if (!cargando) {
@@ -78,15 +89,120 @@ export default function Obras() {
   }, [obras, cargando]);
 
   useEffect(() => {
-    if (tipoImpresion) {
+    if (imprimiendoCliente) {
       window.print();
-      const timer = setTimeout(() => setTipoImpresion(null), 500);
+      const timer = setTimeout(() => setImprimiendoCliente(false), 500);
       return () => clearTimeout(timer);
     }
-  }, [tipoImpresion]);
+  }, [imprimiendoCliente]);
+
+  const mostrarExito = (msg: string) => {
+    setExitoMsg(msg);
+    setTimeout(() => setExitoMsg(null), 4500);
+  };
 
   const manejarCambioForm = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
+  };
+
+  // ============================================================================
+  // SINCRONIZACIÓN AUTOMÁTICA: catalogoAutorizado -> elementos[] & preciosFactura[]
+  // Mantiene intactos los avances de taller (DestajosTaller) y suministros (Inventario)
+  // ============================================================================
+  const sincronizarElementosDesdeCatalogo = (
+    catalogo: PartidaContratoObra[],
+    elementosActuales: ElementoObra[],
+    preciosActuales: PrecioFactura[]
+  ): { elementos: ElementoObra[]; preciosFactura: PrecioFactura[] } => {
+    // 1. Acumular cantidades contratadas por modeloId
+    const cantidadesPorModelo = new Map<string, number>();
+    catalogo.forEach((p) => {
+      if (p.modeloId && p.cantidad > 0) {
+        cantidadesPorModelo.set(p.modeloId, (cantidadesPorModelo.get(p.modeloId) || 0) + p.cantidad);
+      }
+    });
+
+    // 2. Actualizar elementos existentes preservando avances, fechas, movimientos y destajo manual
+    const elementosResult: ElementoObra[] = [];
+    const modelosProcesados = new Set<string>();
+
+    (elementosActuales || []).forEach((el) => {
+      const nuevaCant = cantidadesPorModelo.get(el.modeloId);
+      if (nuevaCant !== undefined && nuevaCant > 0) {
+        elementosResult.push({ ...el, cantidad: nuevaCant });
+        modelosProcesados.add(el.modeloId);
+      } else {
+        // Conservar elemento legado si ya tiene avances físicos o pagos registrados en taller
+        const tieneAvances =
+          (el.cantFabricacion || 0) > 0 ||
+          (el.cantTerminados || 0) > 0 ||
+          (el.cantEnPintura || 0) > 0 ||
+          (el.cantPorInstalar || 0) > 0 ||
+          (el.cantInstalados || 0) > 0 ||
+          (el.cantPagados || 0) > 0 ||
+          (el.movimientos && el.movimientos.length > 0);
+        if (tieneAvances) {
+          elementosResult.push(el);
+          modelosProcesados.add(el.modeloId);
+        }
+      }
+    });
+
+    // 3. Crear elementos nuevos para modelos del catálogo que aún no existían en elementos[]
+    let idx = 0;
+    cantidadesPorModelo.forEach((cant, modeloId) => {
+      if (!modelosProcesados.has(modeloId)) {
+        elementosResult.push({
+          id: `${Date.now()}-${idx++}`,
+          modeloId,
+          cantidad: cant,
+        });
+      }
+    });
+
+    // 4. Asegurar que los materiales de las recetas de esos modelos existan en preciosFactura[]
+    const preciosResult: PrecioFactura[] = [...(preciosActuales || [])];
+    elementosResult.forEach((el) => {
+      const mod = modelos.find((m) => m.id === el.modeloId);
+      mod?.receta.forEach((req) => {
+        if (!preciosResult.some((pf) => pf.materialId === req.materialId)) {
+          preciosResult.push({ materialId: req.materialId, costoRealPorMetro: 0 });
+        }
+      });
+    });
+
+    return { elementos: elementosResult, preciosFactura: preciosResult };
+  };
+
+  // Persistir catálogo autorizado + sincronización de elementos en una sola llamada atómica
+  const persistirCatalogoAutorizado = async (
+    obra: Obra,
+    nuevoCatalogo: PartidaContratoObra[],
+    mensajeOk: string
+  ) => {
+    setGuardandoCatalogo(true);
+    setErrorRed(null);
+    try {
+      const { elementos, preciosFactura } = sincronizarElementosDesdeCatalogo(
+        nuevoCatalogo,
+        obra.elementos || [],
+        obra.preciosFactura || []
+      );
+      const montoContractual = nuevoCatalogo.reduce((acc, item) => acc + (item.importe || 0), 0);
+
+      await updateDoc(doc(db, 'obras', obra.id), {
+        catalogoAutorizado: nuevoCatalogo,
+        elementos,
+        preciosFactura,
+        ...(nuevoCatalogo.length > 0 ? { montoSubtotal: Number(montoContractual.toFixed(2)) } : {}),
+      });
+      mostrarExito(mensajeOk);
+    } catch (err: unknown) {
+      console.error('Error al actualizar catálogo autorizado de obra:', err);
+      setErrorRed(getErrorMessage(err, 'No se pudo guardar el catálogo autorizado en la nube.'));
+    } finally {
+      setGuardandoCatalogo(false);
+    }
   };
 
   // CREAR NUEVO CONTRATO / OBRA
@@ -94,6 +210,7 @@ export default function Obras() {
     e.preventDefault();
     if (guardandoObra) return;
     setGuardandoObra(true);
+    setErrorRed(null);
     const nuevaObra: Obra = {
       id: Date.now().toString(),
       ...formData,
@@ -101,16 +218,27 @@ export default function Obras() {
       estatus: 'Activa',
       elementos: [],
       preciosFactura: [],
-      compras: []
+      compras: [],
+      catalogoAutorizado: [],
     };
-    
+
     try {
       await setDoc(doc(db, 'obras', nuevaObra.id), nuevaObra);
-      setFormData({ nombre: "", cliente: "", descripcion: "", ubicacion: "", contrato: "", montoSubtotal: "", fechaInicio: "", fechaFin: "", residente: "" });
-      alert('Obra registrada exitosamente.');
-    } catch (error) {
-      console.error("Error al registrar obra en la nube:", error);
-      alert('Error al registrar obra.');
+      setFormData({
+        nombre: '',
+        cliente: '',
+        descripcion: '',
+        ubicacion: '',
+        contrato: '',
+        montoSubtotal: '',
+        fechaInicio: '',
+        fechaFin: '',
+        residente: '',
+      });
+      mostrarExito('Obra registrada exitosamente.');
+    } catch (err: unknown) {
+      console.error('Error al registrar obra en la nube:', err);
+      setErrorRed(getErrorMessage(err, 'Error al registrar obra.'));
     } finally {
       setGuardandoObra(false);
     }
@@ -128,7 +256,7 @@ export default function Obras() {
       montoSubtotal: (obra.montoSubtotal || 0).toString(),
       fechaInicio: obra.fechaInicio || '',
       fechaFin: obra.fechaFin || '',
-      residente: obra.residente || ''
+      residente: obra.residente || '',
     });
     setModalEditarObra(true);
   };
@@ -137,6 +265,7 @@ export default function Obras() {
   const guardarEdicionObra = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editandoObraId) return;
+    setErrorRed(null);
 
     try {
       await updateDoc(doc(db, 'obras', editandoObraId), {
@@ -148,718 +277,777 @@ export default function Obras() {
         montoSubtotal: Number(formData.montoSubtotal) || 0,
         fechaInicio: formData.fechaInicio,
         fechaFin: formData.fechaFin,
-        residente: formData.residente.trim()
+        residente: formData.residente.trim(),
       });
 
       setModalEditarObra(false);
       setEditandoObraId(null);
-      setFormData({ nombre: "", cliente: "", descripcion: "", ubicacion: "", contrato: "", montoSubtotal: "", fechaInicio: "", fechaFin: "", residente: "" });
-      alert('Obra modificada correctamente.');
-    } catch (error) {
-      console.error('Error al editar obra:', error);
-      alert('Error al guardar cambios de la obra.');
+      setFormData({
+        nombre: '',
+        cliente: '',
+        descripcion: '',
+        ubicacion: '',
+        contrato: '',
+        montoSubtotal: '',
+        fechaInicio: '',
+        fechaFin: '',
+        residente: '',
+      });
+      mostrarExito('Datos generales de la obra actualizados.');
+    } catch (err: unknown) {
+      console.error('Error al editar obra:', err);
+      setErrorRed(getErrorMessage(err, 'Error al guardar cambios de la obra.'));
     }
   };
 
   // ELIMINAR OBRA
   const eliminarObra = async (id: string, nombre: string) => {
     if (confirm(`¿Estás seguro de que deseas eliminar permanentemente la obra "${nombre}"?`)) {
+      setErrorRed(null);
       try {
         await deleteDoc(doc(db, 'obras', id));
         if (obraActiva?.id === id) setObraActiva(null);
-        alert('Obra eliminada del sistema.');
-      } catch (error) {
-        console.error('Error al eliminar obra:', error);
-        alert('No se pudo eliminar la obra.');
+        mostrarExito('Obra eliminada del sistema.');
+      } catch (err: unknown) {
+        console.error('Error al eliminar obra:', err);
+        setErrorRed(getErrorMessage(err, 'No se pudo eliminar la obra.'));
       }
     }
   };
 
-  // AÑADIR ELEMENTO A OBRA
-  const agregarElementoAObra = async () => {
-    if (!obraActiva || !modeloSeleccionado || !cantidadModelo) return;
-    const modelo = modelos.find(m => m.id === modeloSeleccionado);
-    const nuevosPrecios = [...(obraActiva.preciosFactura || [])];
-    
-    modelo?.receta.forEach(req => {
-      if (!nuevosPrecios.find(p => p.materialId === req.materialId)) {
-        nuevosPrecios.push({ materialId: req.materialId, costoRealPorMetro: 0 });
-      }
+  // LIMPIAR FORMULARIO DE CONCEPTO
+  const limpiarFormPartida = () => {
+    setEditandoPartidaId(null);
+    setFormPartida({
+      nombrePartida: '',
+      lote: '',
+      codigo: '',
+      modeloId: '',
+      descripcion: '',
+      unidad: 'PZA',
+      cantidad: '1',
+      precioUnitarioAutorizado: '',
     });
+  };
 
-    const nuevosElementos = [...(obraActiva.elementos || []), { id: Date.now().toString(), modeloId: modeloSeleccionado, cantidad: Number(cantidadModelo) }];
-    
-    try {
-      await updateDoc(doc(db, 'obras', obraActiva.id), {
-        elementos: nuevosElementos,
-        preciosFactura: nuevosPrecios
-      });
-      setModeloSeleccionado("");
-      setCantidadModelo("");
-    } catch (error) {
-      console.error("Error al guardar elemento:", error);
+  // GUARDAR O EDITAR CONCEPTO EN CATÁLOGO AUTORIZADO
+  const guardarConceptoCatalogo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!obraActiva || guardandoCatalogo) return;
+
+    const descripcionLimpia = formPartida.descripcion.trim();
+    const cantNum = Number(formPartida.cantidad) || 0;
+    const puNum = Number(formPartida.precioUnitarioAutorizado) || 0;
+
+    if (!descripcionLimpia) {
+      setErrorRed('Por favor captura la descripción del concepto.');
+      return;
     }
-  };
-
-  // ELIMINAR PARTIDA DE OBRA
-  const eliminarElementoDeObra = async (elementoId: string) => {
-    if (!obraActiva) return;
-    const elementosRestantes = obraActiva.elementos.filter(el => el.id !== elementoId);
-    try {
-      await updateDoc(doc(db, 'obras', obraActiva.id), { elementos: elementosRestantes });
-    } catch (error) {
-      console.error("Error al eliminar elemento:", error);
+    if (cantNum <= 0) {
+      setErrorRed('La cantidad contratada debe ser mayor a 0.');
+      return;
     }
+
+    const importe = Number((cantNum * puNum).toFixed(2));
+    const catalogoActual = obraActiva.catalogoAutorizado || [];
+
+    const partidaObj: PartidaContratoObra = {
+      id: editandoPartidaId || `${Date.now()}`,
+      ...(formPartida.nombrePartida.trim()
+        ? { nombrePartida: formPartida.nombrePartida.trim().toUpperCase() }
+        : {}),
+      ...(formPartida.lote.trim() ? { lote: formPartida.lote.trim() } : {}),
+      ...(formPartida.codigo.trim() ? { codigo: formPartida.codigo.trim().toUpperCase() } : {}),
+      ...(formPartida.modeloId ? { modeloId: formPartida.modeloId } : {}),
+      descripcion: descripcionLimpia,
+      unidad: formPartida.unidad.trim().toUpperCase() || 'PZA',
+      cantidad: cantNum,
+      precioUnitarioAutorizado: puNum,
+      importe,
+    };
+
+    const nuevoCatalogo = editandoPartidaId
+      ? catalogoActual.map((p) => (p.id === editandoPartidaId ? partidaObj : p))
+      : [...catalogoActual, partidaObj];
+
+    await persistirCatalogoAutorizado(
+      obraActiva,
+      nuevoCatalogo,
+      editandoPartidaId
+        ? 'Concepto actualizado y sincronizado con Almacén y Taller.'
+        : 'Concepto agregado al catálogo autorizado y sincronizado con Almacén y Taller.'
+    );
+    limpiarFormPartida();
   };
 
-  // MODIFICAR CANTIDAD DE ELEMENTO (con actualización optimista + debounce 500ms)
-  const actualizarCantidadElemento = (elementoId: string, nuevaCantidad: number) => {
-    if (!obraActiva || nuevaCantidad <= 0) return;
-    const elementosActualizados = obraActiva.elementos.map(el => el.id === elementoId ? { ...el, cantidad: nuevaCantidad } : el);
-    setObraActiva(prev => (prev ? { ...prev, elementos: elementosActualizados } : null));
-
-    if (debounceCantidadRef.current) clearTimeout(debounceCantidadRef.current);
-    const obraIdTarget = obraActiva.id;
-    debounceCantidadRef.current = setTimeout(async () => {
-      try {
-        await updateDoc(doc(db, 'obras', obraIdTarget), { elementos: elementosActualizados });
-        setErrorRed(null);
-      } catch (error) {
-        console.error("Error actualizando volumen:", error);
-        setErrorRed("No se pudo guardar el cambio de cantidad en la nube.");
-      }
-    }, 500);
-  };
-
-  // ACTUALIZAR PRECIOS DE FACTURA (con actualización optimista + debounce 500ms)
-  const actualizarPrecioFactura = (materialId: string, nuevoCosto: number) => {
-    if (!obraActiva) return;
-    const preciosActualizados = (obraActiva.preciosFactura || []).map(p => p.materialId === materialId ? { ...p, costoRealPorMetro: nuevoCosto } : p);
-    setObraActiva(prev => (prev ? { ...prev, preciosFactura: preciosActualizados } : null));
-
-    if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);
-    const obraIdTarget = obraActiva.id;
-    debouncePrecioRef.current = setTimeout(async () => {
-      try {
-        await updateDoc(doc(db, 'obras', obraIdTarget), { preciosFactura: preciosActualizados });
-        setErrorRed(null);
-      } catch (error) {
-        console.error("Error actualizando finanzas:", error);
-        setErrorRed("No se pudo guardar el precio de factura en la nube.");
-      }
-    }, 500);
-  };
-
-  const agregarInsumoAlNuevoModelo = () => {
-    if (!tempMatId || !tempMatCant) return;
-    setNuevoModReceta([...nuevoModReceta, { materialId: tempMatId, cantidadMetros: Number(tempMatCant) }]);
-    setTempMatId(""); setTempMatCant("");
-  };
-
-  const guardarNuevoModelo = async () => {
-    if (!nuevoModNombre || nuevoModReceta.length === 0) return alert("Faltan datos.");
-    const nuevoModeloObj: ModeloHerreria = { id: Date.now().toString(), nombre: nuevoModNombre, receta: nuevoModReceta };
-    try {
-      await setDoc(doc(db, 'modelos', nuevoModeloObj.id), nuevoModeloObj);
-      setModeloSeleccionado(nuevoModeloObj.id);
-      setNuevoModNombre(""); setNuevoModReceta([]); setMostrarAltaModelo(false);
-    } catch (error) {
-      console.error('Error al guardar modelo:', error);
-      alert('No se pudo guardar el nuevo modelo.');
-    }
-  };
-
-  // Helper puro para calcular el costo de acero/destajo de un elemento sin mutar variables durante el render
-  const calcularCostoElementoObra = (obra: Obra, modeloId: string, cantidad: number): number => {
-    const mod = modelos.find(m => m.id === modeloId);
-    let costoUnitario = 0;
-    mod?.receta.forEach(req => {
-      const mat = materiales.find(m => m.id === req.materialId);
-      const longitudVenta = mat?.longitudTramo || 6;
-      const pf = obra.preciosFactura?.find(p => p.materialId === req.materialId);
-      const precioPorTramo = pf?.costoRealPorMetro || 0;
-      costoUnitario += req.cantidadMetros * (precioPorTramo / longitudVenta);
+  // CARGAR CONCEPTO PARA EDICIÓN
+  const cargarConceptoParaEditar = (p: PartidaContratoObra) => {
+    setEditandoPartidaId(p.id);
+    setFormPartida({
+      nombrePartida: p.nombrePartida || '',
+      lote: p.lote || '',
+      codigo: p.codigo || '',
+      modeloId: p.modeloId || '',
+      descripcion: p.descripcion,
+      unidad: p.unidad || 'PZA',
+      cantidad: String(p.cantidad),
+      precioUnitarioAutorizado: String(p.precioUnitarioAutorizado),
     });
-    return costoUnitario * cantidad;
   };
 
-  // Explosión de materiales por modelo y cantidad de obra
-  const obtenerDesgloseMateriales = (modelo: ModeloHerreria | undefined, cantidadElemento: number) => {
-    const filas = (modelo?.receta || []).map((req, idx) => {
-      const mat = materiales.find(m => m.id === req.materialId);
-      const longitudTramo = mat?.longitudTramo && mat.longitudTramo > 0 ? mat.longitudTramo : 6;
-      const metrosPorPieza = Number(req.cantidadMetros) || 0;
-      const totalMetros = metrosPorPieza * cantidadElemento;
-      const tramosRequeridos = totalMetros / longitudTramo;
-      const pesoKg = totalMetros * (mat?.pesoPorMetro || 0);
+  // ELIMINAR CONCEPTO DEL CATÁLOGO AUTORIZADO
+  const eliminarConceptoCatalogo = async (partidaId: string, desc: string) => {
+    if (!obraActiva || guardandoCatalogo) return;
+    if (!confirm(`¿Eliminar el concepto "${desc}" del catálogo autorizado?`)) return;
+
+    const nuevoCatalogo = (obraActiva.catalogoAutorizado || []).filter((p) => p.id !== partidaId);
+    if (editandoPartidaId === partidaId) limpiarFormPartida();
+
+    await persistirCatalogoAutorizado(
+      obraActiva,
+      nuevoCatalogo,
+      'Concepto eliminado del catálogo autorizado.'
+    );
+  };
+
+  // IMPORTAR PARTIDAS DESDE UN PRESUPUESTO GUARDADO
+  const importarDesdePresupuesto = async (presupuesto: Presupuesto) => {
+    if (!obraActiva || guardandoCatalogo) return;
+    if (!presupuesto.partidas || presupuesto.partidas.length === 0) {
+      setErrorRed('El presupuesto seleccionado no tiene partidas registradas para importar.');
+      return;
+    }
+
+    const catalogoActual = obraActiva.catalogoAutorizado || [];
+    let reemplazar = true;
+    if (catalogoActual.length > 0) {
+      const deseaReemplazar = confirm(
+        `Esta obra ya tiene ${catalogoActual.length} concepto(s) en su catálogo autorizado.\n\n• Aceptar: REEMPLAZAR el catálogo con las ${presupuesto.partidas.length} partidas de "${presupuesto.nombre || presupuesto.desarrollo}".\n• Cancelar: ANEXAR las nuevas partidas al catálogo existente.`
+      );
+      reemplazar = deseaReemplazar;
+    }
+
+    const baseTs = Date.now();
+    const partidasImportadas: PartidaContratoObra[] = presupuesto.partidas.map((p, idx) => {
+      const fin = calcularFinanzasPartidaUtil(
+        p,
+        modelos,
+        materiales,
+        presupuesto.preciosMateriales,
+        presupuesto.precioGlobalKg
+      );
+      const cantidadTotal = (Number(p.cantidad) || 0) * (Number(p.modulos) || 1);
+      const puAutorizado = Number(fin.precioUnitarioFinal.toFixed(2));
+      const importe = Number((cantidadTotal * puAutorizado).toFixed(2));
+      const nomPartida = (p.nombrePartida || presupuesto.nombrePartida || '').trim().toUpperCase();
+
       return {
-        key: `${req.materialId}-${idx}`,
-        nombre: mat?.nombre || 'Perfil sin catálogo',
-        metrosPorPieza,
-        totalMetros,
-        longitudTramo,
-        tramosRequeridos,
-        pesoKg,
+        id: `imp-${baseTs}-${idx}`,
+        ...(p.lote ? { lote: p.lote } : {}),
+        ...(nomPartida ? { nombrePartida: nomPartida } : {}),
+        ...(p.modeloId ? { modeloId: p.modeloId } : {}),
+        ...(p.codigo ? { codigo: p.codigo } : {}),
+        descripcion: p.descripcion,
+        unidad: p.unidad || 'PZA',
+        cantidad: cantidadTotal,
+        precioUnitarioAutorizado: puAutorizado,
+        importe,
       };
     });
 
-    const totalMetrosObra = filas.reduce((acc, f) => acc + f.totalMetros, 0);
-    const totalPesoKg = filas.reduce((acc, f) => acc + f.pesoKg, 0);
-    return { filas, totalMetrosObra, totalPesoKg };
-  };
+    const nuevoCatalogo = reemplazar
+      ? partidasImportadas
+      : [...catalogoActual, ...partidasImportadas];
 
-  // Subir o cambiar imagen comprimida Base64 en la colección 'modelos'
-  const manejarSubirImagenModelo = async (modeloId: string, file: File | undefined) => {
-    if (!file) return;
-    setErrorImagenModelo(null);
-    setSubiendoImagenModeloId(modeloId);
-    try {
-      const imagenBase64 = await compressImageToBase64(file);
-      await updateDoc(doc(db, 'modelos', modeloId), { imagenBase64 });
-    } catch (err: unknown) {
-      console.error('Error al subir imagen del modelo:', err);
-      setErrorImagenModelo({
-        modeloId,
-        mensaje: getErrorMessage(err, 'No se pudo procesar o guardar la imagen del modelo.'),
-      });
-    } finally {
-      setSubiendoImagenModeloId(null);
-    }
-  };
-
-  // Eliminar imagen de un modelo en Firestore
-  const manejarEliminarImagenModelo = async (modeloId: string, nombreModelo: string) => {
-    if (!confirm(`¿Deseas eliminar la imagen del modelo "${nombreModelo}"?`)) return;
-    setErrorImagenModelo(null);
-    setSubiendoImagenModeloId(modeloId);
-    try {
-      await updateDoc(doc(db, 'modelos', modeloId), { imagenBase64: deleteField() });
-    } catch (err: unknown) {
-      console.error('Error al eliminar imagen del modelo:', err);
-      setErrorImagenModelo({
-        modeloId,
-        mensaje: getErrorMessage(err, 'No se pudo eliminar la imagen del modelo.'),
-      });
-    } finally {
-      setSubiendoImagenModeloId(null);
-    }
-  };
-
-  // VISTA DE DETALLE DE LA OBRA ACTIVA
-  if (obraActiva) {
-    const granTotalAcero = (obraActiva.elementos || []).reduce(
-      (acc, el) => acc + calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad),
-      0
+    await persistirCatalogoAutorizado(
+      obraActiva,
+      nuevoCatalogo,
+      `Se importaron ${partidasImportadas.length} partida(s) desde "${presupuesto.nombre || presupuesto.desarrollo}" y se sincronizaron los modelos con Almacén y Taller.`
     );
-    const presupuestosDeEstaObra = presupuestos.filter(p => p.obraId === obraActiva.id || p.desarrollo?.toLowerCase() === obraActiva.nombre?.toLowerCase());
+    setPresupuestoImportarId('');
+  };
+
+  // Agrupación del catálogo autorizado por partida / lote
+  const gruposCatalogo = useMemo(() => {
+    const lista = obraActiva?.catalogoAutorizado || [];
+    const mapa = new Map<string, PartidaContratoObra[]>();
+    lista.forEach((item) => {
+      const grupo =
+        item.nombrePartida?.trim() ||
+        (item.lote?.trim() ? `LOTE ${item.lote.trim()}` : 'CATÁLOGO GENERAL');
+      const arr = mapa.get(grupo) || [];
+      arr.push(item);
+      mapa.set(grupo, arr);
+    });
+    return Array.from(mapa.entries());
+  }, [obraActiva?.catalogoAutorizado]);
+
+  // ============================================================================
+  // VISTA DE DETALLE DE LA OBRA ACTIVA (CONTRATO CON EL CLIENTE)
+  // ============================================================================
+  if (obraActiva) {
+    const catalogo = obraActiva.catalogoAutorizado || [];
+    const totalContractual = catalogo.reduce((acc, p) => acc + (p.importe || 0), 0);
+    const presupuestosVinculados = presupuestos.filter(
+      (p) =>
+        p.obraId === obraActiva.id ||
+        (p.desarrollo && obraActiva.nombre && p.desarrollo.toLowerCase() === obraActiva.nombre.toLowerCase())
+    );
+    const otrosPresupuestos = presupuestos.filter(
+      (p) => !presupuestosVinculados.some((v) => v.id === p.id)
+    );
+    const totalModelosSincronizados = (obraActiva.elementos || []).length;
 
     return (
       <div className="space-y-6">
-        {/* VISTAS DE IMPRESIÓN */}
-        <div className="hidden print:block bg-white text-black p-8 absolute top-0 left-0 w-full h-full z-50">
+        {/* VISTA DE IMPRESIÓN PDF CLIENTE (EXCLUSIVA CONTRACTUAL) */}
+        <div className="hidden print:block bg-white text-black p-8 absolute top-0 left-0 w-full min-h-full z-50">
           <div className="border-b-2 border-gray-800 pb-4 mb-6 flex justify-between items-end">
             <div>
-              <h1 className="text-3xl font-black tracking-tighter">INGENIERÍA BENCH S.A. DE C.V.</h1>
-              <p className="text-sm font-bold text-gray-600">Estructuras de Concreto, Acero y Herrería</p>
+              <h1 className="text-2xl font-black tracking-tight">INGENIERÍA BENCH S.A. DE C.V.</h1>
+              <p className="text-xs font-bold text-gray-600">Estructuras de Concreto, Acero y Herrería</p>
             </div>
-            <div className="text-right text-sm">
-              <p><strong>Fecha:</strong> {new Date().toLocaleDateString()}</p>
-              <p><strong>Expediente:</strong> {obraActiva.nombre}</p>
+            <div className="text-right text-xs">
+              <p><strong>Fecha:</strong> {new Date().toLocaleDateString('es-MX')}</p>
+              <p><strong>Obra:</strong> {obraActiva.nombre}</p>
+              <p><strong>Contrato / O.C.:</strong> {obraActiva.contrato || 'N/D'}</p>
             </div>
           </div>
-          {tipoImpresion === 'cliente' && (
+
+          <h2 className="text-lg font-bold mb-4 text-center bg-gray-100 py-2 uppercase">
+            Catálogo de Conceptos Autorizado
+          </h2>
+
+          <div className="grid grid-cols-2 gap-4 mb-5 text-xs">
             <div>
-              <h2 className="text-xl font-bold mb-4 text-center bg-gray-100 py-2">COTIZACIÓN DE SERVICIOS</h2>
-              <div className="grid grid-cols-2 gap-4 mb-6 text-sm">
-                <div><p><strong>Cliente:</strong> {obraActiva.cliente}</p><p><strong>Ubicación:</strong> {obraActiva.ubicacion || 'N/D'}</p></div>
-                <div><p><strong>Contrato / O.C.:</strong> {obraActiva.contrato || 'N/D'}</p><p><strong>Alcance:</strong> {obraActiva.descripcion}</p></div>
-              </div>
-              <table className="w-full text-left text-sm mb-6">
-                <thead className="border-b-2 border-gray-800">
-                  <tr><th className="py-2">Cant.</th><th className="py-2">Concepto / Partida</th></tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {obraActiva.elementos?.map(el => (
-                    <tr key={el.id}>
-                      <td className="py-3 font-bold">{el.cantidad} pza</td>
-                      <td className="py-3">{modelos.find(m => m.id === el.modeloId)?.nombre}</td>
+              <p><strong>Cliente:</strong> {obraActiva.cliente}</p>
+              <p><strong>Ubicación:</strong> {obraActiva.ubicacion || 'N/D'}</p>
+            </div>
+            <div>
+              <p><strong>Residente:</strong> {obraActiva.residente || 'N/D'}</p>
+              <p><strong>Alcance:</strong> {obraActiva.descripcion || 'N/D'}</p>
+            </div>
+          </div>
+
+          <table className="w-full text-left text-xs border-collapse border border-gray-400 mb-6">
+            <thead className="bg-gray-200 font-bold">
+              <tr>
+                <th className="p-2 border border-gray-400 w-20">Código</th>
+                <th className="p-2 border border-gray-400">Concepto / Descripción</th>
+                <th className="p-2 border border-gray-400 text-center w-14">Unidad</th>
+                <th className="p-2 border border-gray-400 text-right w-16">Cant.</th>
+                <th className="p-2 border border-gray-400 text-right w-24">P.U. Autorizado</th>
+                <th className="p-2 border border-gray-400 text-right w-28">Importe</th>
+              </tr>
+            </thead>
+            <tbody>
+              {gruposCatalogo.map(([grupo, items]) => (
+                <Fragment key={grupo}>
+                  <tr className="bg-gray-100 font-bold">
+                    <td colSpan={6} className="p-1.5 px-2 border border-gray-400 uppercase text-[11px]">
+                      {grupo}
+                    </td>
+                  </tr>
+                  {items.map((item) => (
+                    <tr key={item.id}>
+                      <td className="p-1.5 border border-gray-400 font-bold">{item.codigo || '-'}</td>
+                      <td className="p-1.5 border border-gray-400">{item.descripcion}</td>
+                      <td className="p-1.5 border border-gray-400 text-center">{item.unidad}</td>
+                      <td className="p-1.5 border border-gray-400 text-right font-semibold">{item.cantidad}</td>
+                      <td className="p-1.5 border border-gray-400 text-right">
+                        ${item.precioUnitarioAutorizado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-1.5 border border-gray-400 text-right font-bold">
+                        ${item.importe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
                     </tr>
                   ))}
-                </tbody>
-              </table>
-              <div className="flex justify-end mt-8">
-                <div className="w-1/3 border-t-2 border-gray-800 pt-2 text-right">
-                  <p className="text-xl font-bold">SUBTOTAL: ${obraActiva.montoSubtotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}</p>
-                  <p className="text-xs text-gray-500 mt-1">* Precios antes de IVA. Sujeto a cambios sin previo aviso.</p>
-                </div>
-              </div>
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="flex justify-end mt-6">
+            <div className="w-64 border-t-2 border-gray-800 pt-2 text-right space-y-1">
+              <p className="text-base font-black">
+                TOTAL CONTRACTUAL: ${(catalogo.length > 0 ? totalContractual : obraActiva.montoSubtotal).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="text-[10px] text-gray-500">Precios autorizados conforme a contrato vigente.</p>
             </div>
-          )}
-          {tipoImpresion === 'taller' && (
-            <div>
-              <h2 className="text-xl font-bold mb-4 text-center bg-gray-100 py-2 border-l-4 border-gray-800">ORDEN DE TRABAJO - TALLER DE HERRERÍA</h2>
-              <div className="grid grid-cols-2 gap-4 mb-6 text-sm">
-                <div><p><strong>Obra:</strong> {obraActiva.nombre}</p><p><strong>Residente Autoriza:</strong> {obraActiva.residente || 'N/D'}</p></div>
-                <div><p><strong>Contrato interno:</strong> {obraActiva.contrato || 'N/D'}</p><p><strong>Periodo:</strong> {obraActiva.fechaInicio} al {obraActiva.fechaFin}</p></div>
-              </div>
-              <div className="space-y-5 mb-6">
-                {obraActiva.elementos?.map(el => {
-                  const mod = modelos.find(m => m.id === el.modeloId);
-                  const destajoPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
-                  const { filas, totalMetrosObra, totalPesoKg } = obtenerDesgloseMateriales(mod, el.cantidad);
-                  return (
-                    <div key={el.id} className="border border-gray-400 rounded break-inside-avoid">
-                      <div className="bg-gray-100 px-3 py-2 border-b border-gray-400 flex justify-between items-center text-sm">
-                        <div className="flex items-center gap-3">
-                          <span className="font-black bg-gray-800 text-white px-2 py-0.5 rounded text-xs">{el.cantidad} pza</span>
-                          <span className="font-bold text-gray-900">{mod?.nombre || 'Modelo sin nombre'}</span>
-                        </div>
-                        <span className="font-bold text-gray-900">
-                          Destajo (1:1): ${destajoPartida.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </span>
-                      </div>
-                      <div className="p-3 flex gap-4 items-start">
-                        {mod?.imagenBase64 && (
-                          <div className="w-32 flex-shrink-0 border border-gray-300 rounded p-1 bg-white">
-                            <img
-                              src={mod.imagenBase64}
-                              alt={mod.nombre}
-                              className="w-full h-28 object-contain"
-                            />
-                          </div>
-                        )}
-                        <div className="flex-1">
-                          <table className="w-full text-left text-xs border-collapse border border-gray-300">
-                            <thead className="bg-gray-50">
-                              <tr>
-                                <th className="p-1.5 border border-gray-300 font-bold">Material</th>
-                                <th className="p-1.5 border border-gray-300 text-right font-bold">m / pza</th>
-                                <th className="p-1.5 border border-gray-300 text-right font-bold">Total obra (m)</th>
-                                <th className="p-1.5 border border-gray-300 text-right font-bold">Tramos</th>
-                                <th className="p-1.5 border border-gray-300 text-right font-bold">Peso (kg)</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {filas.length === 0 ? (
-                                <tr>
-                                  <td colSpan={5} className="p-2 text-center text-gray-500 italic border border-gray-300">
-                                    Sin receta de materiales registrada.
-                                  </td>
-                                </tr>
-                              ) : (
-                                filas.map(f => (
-                                  <tr key={f.key}>
-                                    <td className="p-1.5 border border-gray-300 font-medium">{f.nombre}</td>
-                                    <td className="p-1.5 border border-gray-300 text-right">{f.metrosPorPieza.toFixed(2)}</td>
-                                    <td className="p-1.5 border border-gray-300 text-right font-semibold">{f.totalMetros.toFixed(2)}</td>
-                                    <td className="p-1.5 border border-gray-300 text-right">{f.tramosRequeridos.toFixed(2)}</td>
-                                    <td className="p-1.5 border border-gray-300 text-right">{f.pesoKg.toFixed(2)}</td>
-                                  </tr>
-                                ))
-                              )}
-                            </tbody>
-                            {filas.length > 0 && (
-                              <tfoot className="bg-gray-100 font-bold">
-                                <tr>
-                                  <td colSpan={2} className="p-1.5 border border-gray-300 text-right">Totales:</td>
-                                  <td className="p-1.5 border border-gray-300 text-right">{totalMetrosObra.toFixed(2)} m</td>
-                                  <td className="p-1.5 border border-gray-300"></td>
-                                  <td className="p-1.5 border border-gray-300 text-right">{totalPesoKg.toFixed(2)} kg</td>
-                                </tr>
-                              </tfoot>
-                            )}
-                          </table>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex justify-between mt-8 items-end">
-                <div className="w-1/3 text-center border-t border-gray-400 pt-2"><p className="text-sm font-bold">Firma Residente</p></div>
-                <div className="w-1/3 text-center border-t border-gray-400 pt-2"><p className="text-sm font-bold">Firma Maestro Herrero</p></div>
-                <div className="w-1/4 bg-gray-100 p-3 rounded text-right border border-gray-300">
-                  <p className="text-sm">TOTAL DESTAJO AUTORIZADO:</p>
-                  <p className="text-xl font-black">${granTotalAcero.toLocaleString('en-US', { minimumFractionDigits: 2 })}</p>
-                </div>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
 
-        {/* INTERFAZ PRINCIPAL DE LA APP */}
+        {/* INTERFAZ PRINCIPAL DE LA OBRA (SOLO CONTRACTUAL) */}
         <div className="print:hidden space-y-6">
-          <div className="bg-gray-900 text-white p-6 rounded-xl shadow-lg relative">
-            <div className="flex justify-between items-start mb-3">
+          {errorRed && (
+            <div className="bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between">
+              <span>⚠️ {errorRed}</span>
+              <button type="button" onClick={() => setErrorRed(null)} className="ml-3 font-black cursor-pointer">✕</button>
+            </div>
+          )}
+
+          {exitoMsg && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between">
+              <span>✓ {exitoMsg}</span>
+              <button type="button" onClick={() => setExitoMsg(null)} className="ml-3 font-black cursor-pointer">✕</button>
+            </div>
+          )}
+
+          {/* ENCABEZADO DE EXPEDIENTE DE OBRA */}
+          <div className="bg-gray-900 text-white p-6 rounded-xl shadow-lg">
+            <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
               <div>
-                <span className="text-xs text-blue-400 uppercase tracking-widest font-bold">Expediente de Obra</span>
+                <span className="text-xs text-blue-400 uppercase tracking-widest font-bold">
+                  Expediente Contractual de Obra
+                </span>
                 <h2 className="text-2xl font-black text-white">{obraActiva.nombre}</h2>
+                {obraActiva.descripcion && (
+                  <p className="text-xs text-gray-300 mt-1">{obraActiva.descripcion}</p>
+                )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImprimiendoCliente(true)}
+                  className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2 px-3.5 rounded-lg shadow transition-colors cursor-pointer"
+                >
+                  🖨️ Imprimir Catálogo Cliente
+                </button>
                 <button
                   type="button"
                   onClick={() => abrirEdicionObra(obraActiva)}
-                  className="bg-yellow-600 hover:bg-yellow-500 text-white text-xs font-bold py-2 px-3 rounded shadow transition-colors"
+                  className="bg-yellow-600 hover:bg-yellow-500 text-white text-xs font-bold py-2 px-3 rounded-lg shadow transition-colors cursor-pointer"
                 >
                   ✏️ Editar Obra
                 </button>
                 <button
                   type="button"
                   onClick={() => eliminarObra(obraActiva.id, obraActiva.nombre)}
-                  className="bg-red-800 hover:bg-red-700 text-white text-xs font-bold py-2 px-3 rounded shadow transition-colors"
+                  className="bg-red-800 hover:bg-red-700 text-white text-xs font-bold py-2 px-3 rounded-lg shadow transition-colors cursor-pointer"
                 >
-                  🗑️ Borrar Obra
+                  🗑️ Borrar
                 </button>
                 <button
                   type="button"
-                  onClick={() => setObraActiva(null)}
-                  className="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded text-xs font-bold text-gray-200"
+                  onClick={() => {
+                    limpiarFormPartida();
+                    setObraActiva(null);
+                  }}
+                  className="bg-gray-700 hover:bg-gray-600 px-3.5 py-2 rounded-lg text-xs font-bold text-gray-200 cursor-pointer"
                 >
-                  ✕ Cerrar Expediente
+                  ✕ Cerrar
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2 mb-4">
-              <button onClick={() => setTipoImpresion('cliente')} className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2 px-4 rounded shadow">
-                🖨️ Generar PDF Cliente
-              </button>
-              <button onClick={() => setTipoImpresion('taller')} className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2 px-4 rounded shadow">
-                🔨 Generar O.T. Taller
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4 text-xs border-t border-gray-800 pt-4">
-              <div><span className="text-gray-400 block font-semibold">Cliente</span> {obraActiva.cliente}</div>
-              <div><span className="text-gray-400 block font-semibold">Contrato</span> {obraActiva.contrato || 'N/A'}</div>
-              <div><span className="text-gray-400 block font-semibold">Monto Subtotal</span> ${(obraActiva.montoSubtotal || 0).toLocaleString()}</div>
-              <div><span className="text-gray-400 block font-semibold">Residente</span> {obraActiva.residente || 'Por asignar'}</div>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4 text-xs border-t border-gray-800 pt-4">
+              <div>
+                <span className="text-gray-400 block font-semibold">Cliente</span>
+                <span className="font-bold">{obraActiva.cliente}</span>
+              </div>
+              <div>
+                <span className="text-gray-400 block font-semibold">Contrato / O.C.</span>
+                <span className="font-bold">{obraActiva.contrato || 'N/A'}</span>
+              </div>
+              <div>
+                <span className="text-gray-400 block font-semibold">Residente</span>
+                <span className="font-bold">{obraActiva.residente || 'Por asignar'}</span>
+              </div>
+              <div>
+                <span className="text-gray-400 block font-semibold">Modelos en Taller/Almacén</span>
+                <span className="font-bold text-blue-300">{totalModelosSincronizados} modelo(s) sincronizado(s)</span>
+              </div>
+              <div>
+                <span className="text-gray-400 block font-semibold">Monto Contractual</span>
+                <span className="font-black text-emerald-400 text-sm">
+                  ${(catalogo.length > 0 ? totalContractual : obraActiva.montoSubtotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* PRESUPUESTOS VINCULADOS A ESTA OBRA */}
-          {presupuestosDeEstaObra.length > 0 && (
-            <div className="bg-blue-50 border border-blue-200 p-4 rounded-xl shadow-sm">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 mb-2 flex items-center gap-1.5">
-                <span>📝</span> Presupuestos Guardados para esta Obra ({presupuestosDeEstaObra.length})
-              </h4>
+          {/* IMPORTAR PARTIDAS DESDE PRESUPUESTO GUARDADO */}
+          <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 p-4 rounded-xl shadow-sm space-y-3">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wider text-blue-900 dark:text-blue-300 flex items-center gap-1.5">
+                  <span>📥</span> Importar Catálogo Autorizado desde Presupuesto
+                </h4>
+                <p className="text-[11px] text-blue-800/80 dark:text-blue-300/80">
+                  Trae las partidas y precios autorizados de un presupuesto guardado; los modelos vinculados se sincronizan automáticamente con Almacén y Taller.
+                </p>
+              </div>
+            </div>
+
+            {presupuestosVinculados.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {presupuestosDeEstaObra.map(p => (
-                  <div key={p.id} className="bg-white p-3 rounded-lg border border-blue-200 text-xs shadow-sm">
-                    <p className="font-bold text-gray-900 truncate">{p.nombre || p.desarrollo}</p>
-                    <p className="text-gray-500 text-[11px] mb-1">{p.partidas?.length || 0} partidas • Fecha: {p.fecha}</p>
-                    <p className="text-blue-700 font-semibold text-[11px]">
-                      {p.promocion ? `Promo: ${p.promocion}` : ''}
-                    </p>
+                {presupuestosVinculados.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white dark:bg-gray-900 p-3 rounded-lg border border-blue-200 dark:border-blue-800 text-xs shadow-sm flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <p className="font-bold text-gray-900 dark:text-white truncate">{p.nombre || p.desarrollo}</p>
+                      <p className="text-gray-500 dark:text-gray-400 text-[11px]">
+                        {p.partidas?.length || 0} partida(s) • Fecha: {p.fecha}
+                      </p>
+                      {p.promocion && (
+                        <p className="text-blue-700 dark:text-blue-400 font-semibold text-[11px]">
+                          Promo: {p.promocion}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={guardandoCatalogo}
+                      onClick={() => importarDesdePresupuesto(p)}
+                      className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-1.5 px-3 rounded-lg text-[11px] transition-colors cursor-pointer"
+                    >
+                      📥 Importar Partidas al Contrato
+                    </button>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            <div className="bg-gray-50 p-5 rounded-xl border border-gray-200 shadow-sm">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="font-bold text-gray-800">1. Catálogo de Conceptos a Fabricar</h3>
-                <button onClick={() => setMostrarAltaModelo(!mostrarAltaModelo)} className="text-xs bg-emerald-600 text-white px-3 py-1.5 rounded hover:bg-emerald-700 font-bold shadow">
-                  {mostrarAltaModelo ? 'Cancelar Alta' : '+ Crear Nuevo Modelo'}
+            {otrosPresupuestos.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-blue-200/70 dark:border-blue-900/70">
+                <select
+                  className="flex-1 min-w-[240px] p-2 border border-blue-300 dark:border-blue-800 rounded-lg text-xs bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                  value={presupuestoImportarId}
+                  onChange={(e) => setPresupuestoImportarId(e.target.value)}
+                >
+                  <option value="">-- O seleccionar otro presupuesto guardado para importar --</option>
+                  {otrosPresupuestos.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.nombre || p.desarrollo} ({p.cliente} • {p.partidas?.length || 0} partidas)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!presupuestoImportarId || guardandoCatalogo}
+                  onClick={() => {
+                    const sel = otrosPresupuestos.find((p) => p.id === presupuestoImportarId);
+                    if (sel) importarDesdePresupuesto(sel);
+                  }}
+                  className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-lg text-xs shadow transition-colors cursor-pointer"
+                >
+                  Importar Seleccionado
                 </button>
               </div>
-              
-              {mostrarAltaModelo && (
-                <div className="bg-white p-4 border border-emerald-200 rounded-lg mb-4 shadow-sm">
-                  <h4 className="text-xs font-bold text-emerald-800 mb-2 border-b pb-2">Alta Rápida al Catálogo</h4>
-                  <input type="text" placeholder="Nombre (Ej. Barandal Tipo 3)" className="w-full p-2 border rounded text-xs mb-3" value={nuevoModNombre} onChange={e => setNuevoModNombre(e.target.value)} />
-                  <div className="flex gap-2 mb-2">
-                    <select className="flex-1 p-2 border rounded text-xs" value={tempMatId} onChange={e => setTempMatId(e.target.value)}>
-                      <option value="">Selecciona Perfil...</option>
-                      {materiales.map(m => <option key={m.id} value={m.id}>{m.nombre}</option>)}
-                    </select>
-                    <input type="number" placeholder="Metros" className="w-20 p-2 border rounded text-xs" value={tempMatCant} onChange={e => setTempMatCant(e.target.value)} />
-                    <button onClick={agregarInsumoAlNuevoModelo} className="bg-gray-800 text-white px-3 rounded font-bold text-xs">+</button>
-                  </div>
-                  <ul className="text-xs text-gray-600 mb-3 list-disc pl-4">
-                    {nuevoModReceta.map((r, i) => <li key={i}>{materiales.find(m => m.id === r.materialId)?.nombre} - {r.cantidadMetros}m</li>)}
-                  </ul>
-                  <button onClick={guardarNuevoModelo} className="w-full bg-emerald-600 text-white py-2 rounded text-xs font-bold">Guardar Modelo en Catálogo</button>
-                </div>
-              )}
+            )}
+          </div>
 
-              <div className="flex gap-2 items-end mb-4 bg-blue-50 p-3 rounded-lg border border-blue-100">
-                <div className="flex-1">
-                  <label className="block text-xs font-bold text-blue-900 mb-1">Seleccionar Modelo</label>
-                  <select className="w-full p-2 border border-blue-200 rounded text-xs bg-white" value={modeloSeleccionado} onChange={e => setModeloSeleccionado(e.target.value)}>
-                    <option value="">Elija del catálogo...</option>
-                    {modelos.map(m => <option key={m.id} value={m.id}>{m.nombre}</option>)}
-                  </select>
-                </div>
-                <div className="w-20">
-                  <label className="block text-xs font-bold text-blue-900 mb-1">Cant.</label>
-                  <input type="number" className="w-full p-2 border border-blue-200 rounded text-xs bg-white font-bold" value={cantidadModelo} onChange={e => setCantidadModelo(e.target.value)} />
-                </div>
-                <button onClick={agregarElementoAObra} className="bg-blue-600 text-white font-bold py-2 px-4 rounded text-xs hover:bg-blue-700 shadow">Añadir a Obra</button>
+          {/* FORMULARIO PARA AGREGAR / EDITAR CONCEPTO CONTRACTUAL */}
+          <div className={`p-5 rounded-xl border shadow-sm ${editandoPartidaId ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800' : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800'}`}>
+            <div className="flex justify-between items-center mb-3 pb-2 border-b border-gray-200 dark:border-gray-800">
+              <h3 className="font-bold text-sm text-gray-900 dark:text-white flex items-center gap-2">
+                <span>📋</span>
+                {editandoPartidaId ? 'Editando Concepto del Catálogo Autorizado' : 'Agregar Concepto al Catálogo Autorizado'}
+              </h3>
+              {editandoPartidaId && (
+                <button
+                  type="button"
+                  onClick={limpiarFormPartida}
+                  className="text-xs bg-gray-500 hover:bg-gray-600 text-white font-bold px-3 py-1 rounded-lg cursor-pointer"
+                >
+                  Cancelar Edición
+                </button>
+              )}
+            </div>
+
+            <form onSubmit={guardarConceptoCatalogo} className="grid grid-cols-2 md:grid-cols-12 gap-3 items-end">
+              <div className="col-span-1 md:col-span-3">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Partida / Prototipo
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. TULIPAN PB"
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs uppercase bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.nombrePartida}
+                  onChange={(e) => setFormPartida({ ...formPartida, nombrePartida: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Lote (Opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. L-14"
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.lote}
+                  onChange={(e) => setFormPartida({ ...formPartida, lote: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Código
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. H-09"
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs uppercase font-bold bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.codigo}
+                  onChange={(e) => setFormPartida({ ...formPartida, codigo: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-5">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Modelo Vinculado (Sincroniza Taller y Almacén)
+                </label>
+                <select
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.modeloId}
+                  onChange={(e) => {
+                    const modId = e.target.value;
+                    const mod = modelos.find((m) => m.id === modId);
+                    setFormPartida((prev) => ({
+                      ...prev,
+                      modeloId: modId,
+                      descripcion: prev.descripcion || mod?.nombre || '',
+                    }));
+                  }}
+                >
+                  <option value="">-- Sin modelo vinculado (solo concepto contractual) --</option>
+                  {modelos.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.nombre}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="space-y-2.5">
-                {(!obraActiva.elementos || obraActiva.elementos.length === 0) && (
-                  <div className="p-4 text-xs text-gray-400 dark:text-gray-500 text-center italic bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg">
-                    Sin partidas asignadas aún
-                  </div>
-                )}
-                {obraActiva.elementos?.map(el => {
-                  const mod = modelos.find(m => m.id === el.modeloId);
-                  const estaExpandido = expandedElementoId === el.id;
-                  const subiendoEstaImagen = Boolean(mod && subiendoImagenModeloId === mod.id);
-                  const errorEstaImagen = mod && errorImagenModelo?.modeloId === mod.id ? errorImagenModelo.mensaje : null;
-                  const { filas, totalMetrosObra, totalPesoKg } = obtenerDesgloseMateriales(mod, el.cantidad);
+              <div className="col-span-2 md:col-span-6">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Concepto / Descripción <span className="text-red-500">*</span>
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="Descripción autorizada por el cliente..."
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.descripcion}
+                  onChange={(e) => setFormPartida({ ...formPartida, descripcion: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-1">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Unidad
+                </label>
+                <input
+                  type="text"
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs uppercase text-center bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.unidad}
+                  onChange={(e) => setFormPartida({ ...formPartida, unidad: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-1">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Cantidad <span className="text-red-500">*</span>
+                </label>
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-bold text-center bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.cantidad}
+                  onChange={(e) => setFormPartida({ ...formPartida, cantidad: e.target.value })}
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2">
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  P.U. Autorizado ($) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  required
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="0.00"
+                  className="w-full p-2 border border-blue-300 dark:border-blue-700 rounded-lg text-xs font-bold text-right text-blue-700 dark:text-blue-300 bg-white dark:bg-gray-800"
+                  value={formPartida.precioUnitarioAutorizado}
+                  onChange={(e) =>
+                    setFormPartida({ ...formPartida, precioUnitarioAutorizado: e.target.value })
+                  }
+                />
+              </div>
+              <div className="col-span-1 md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={guardandoCatalogo}
+                  className={`w-full font-bold py-2 px-3 rounded-lg text-xs text-white shadow transition-colors cursor-pointer disabled:opacity-50 ${
+                    editandoPartidaId
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
+                >
+                  {guardandoCatalogo
+                    ? 'Guardando...'
+                    : editandoPartidaId
+                    ? '✓ Guardar Cambios'
+                    : '+ Agregar Concepto'}
+                </button>
+              </div>
+            </form>
+          </div>
 
-                  return (
-                    <div
-                      key={el.id}
-                      className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm overflow-hidden transition-colors"
-                    >
-                      {/* CABECERA DE TARJETA ACORDEÓN */}
-                      <div className="p-3 text-xs text-gray-700 dark:text-gray-200 flex flex-wrap justify-between items-center gap-2 hover:bg-gray-50 dark:hover:bg-gray-800/70 transition-colors">
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          {/* Miniatura 40x40 */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (mod?.imagenBase64) {
-                                setImagenLightbox({ src: mod.imagenBase64, titulo: mod.nombre });
-                              } else {
-                                setExpandedElementoId(estaExpandido ? null : el.id);
-                              }
-                            }}
-                            className="w-10 h-10 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 flex items-center justify-center overflow-hidden flex-shrink-0 cursor-pointer hover:ring-2 hover:ring-blue-500 transition-all"
-                            title={mod?.imagenBase64 ? 'Ver imagen ampliada' : 'Expandir para subir imagen y ver desglose'}
-                          >
-                            {mod?.imagenBase64 ? (
-                              <img
-                                src={mod.imagenBase64}
-                                alt={mod.nombre}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span className="text-base text-gray-400 dark:text-gray-500" aria-hidden="true">📐</span>
-                            )}
-                          </button>
-
-                          {/* Badge cantidad editable */}
-                          <div className="flex items-center border border-blue-300 dark:border-blue-700 rounded bg-blue-50 dark:bg-blue-950/50 overflow-hidden shadow-sm flex-shrink-0">
-                            <input
-                              type="number"
-                              className="w-14 p-1 text-center font-bold text-blue-700 dark:text-blue-300 bg-transparent outline-none"
-                              value={el.cantidad}
-                              onChange={e => actualizarCantidadElemento(el.id, Number(e.target.value))}
-                              min="1"
-                              title="Modificar cantidad"
-                            />
-                            <span className="pr-2 text-blue-700 dark:text-blue-300 text-xs font-bold select-none">pzas</span>
-                          </div>
-
-                          {/* Nombre del modelo */}
-                          <span className="font-semibold text-gray-800 dark:text-gray-100 truncate">
-                            {mod?.nombre || 'Modelo no encontrado'}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 flex-shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedElementoId(estaExpandido ? null : el.id)}
-                            className={`px-2.5 py-1 rounded font-bold text-[11px] border transition-colors cursor-pointer ${
-                              estaExpandido
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:bg-blue-50 dark:hover:bg-gray-700'
-                            }`}
-                          >
-                            Desglose {estaExpandido ? '▲' : '▼'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => eliminarElementoDeObra(el.id)}
-                            className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 font-bold px-2 py-1 rounded transition-colors cursor-pointer"
-                            title="Eliminar partida"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* PANEL EXPANDIDO: IMAGEN + EXPLOSIÓN DE MATERIALES */}
-                      {estaExpandido && (
-                        <div className="border-t border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-950/60 p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-4">
-                          {/* Columna izquierda: Imagen y controles */}
-                          <div className="lg:col-span-4 flex flex-col gap-2">
-                            <div
-                              onClick={() => {
-                                if (mod?.imagenBase64) {
-                                  setImagenLightbox({ src: mod.imagenBase64, titulo: mod.nombre });
-                                }
-                              }}
-                              className={`w-full h-40 rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 flex flex-col items-center justify-center overflow-hidden p-1.5 ${
-                                mod?.imagenBase64 ? 'cursor-zoom-in hover:border-blue-400' : ''
-                              }`}
-                            >
-                              {mod?.imagenBase64 ? (
-                                <img
-                                  src={mod.imagenBase64}
-                                  alt={mod.nombre}
-                                  className="w-full h-full object-contain rounded"
-                                />
-                              ) : (
-                                <div className="text-center text-gray-400 dark:text-gray-500 px-2">
-                                  <span className="text-2xl block mb-1">📐</span>
-                                  <span className="text-[11px] font-medium">Sin plano o foto cargada</span>
-                                </div>
-                              )}
-                            </div>
-
-                            {mod && (
-                              <div className="flex flex-wrap gap-1.5">
-                                <label
-                                  className={`flex-1 text-center text-[11px] font-bold py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer shadow-sm ${
-                                    subiendoEstaImagen
-                                      ? 'bg-gray-400 text-white cursor-wait'
-                                      : 'bg-blue-600 hover:bg-blue-700 text-white'
-                                  }`}
-                                >
-                                  {subiendoEstaImagen ? '⏳ Comprimiendo...' : mod.imagenBase64 ? '📷 Cambiar imagen' : '📷 Subir imagen'}
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    hidden
-                                    disabled={subiendoEstaImagen}
-                                    onChange={e => {
-                                      const file = e.target.files?.[0];
-                                      e.target.value = '';
-                                      manejarSubirImagenModelo(mod.id, file);
-                                    }}
-                                  />
-                                </label>
-                                {mod.imagenBase64 && (
-                                  <button
-                                    type="button"
-                                    disabled={subiendoEstaImagen}
-                                    onClick={() => manejarEliminarImagenModelo(mod.id, mod.nombre)}
-                                    className="bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 text-[11px] font-bold py-1.5 px-2.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                                    title="Eliminar imagen del modelo"
-                                  >
-                                    🗑️ Eliminar
-                                  </button>
-                                )}
-                              </div>
-                            )}
-
-                            {errorEstaImagen && (
-                              <div className="text-[11px] font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded p-2">
-                                ⚠️ {errorEstaImagen}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Columna derecha: Tabla de explosión de materiales */}
-                          <div className="lg:col-span-8 overflow-x-auto">
-                            <table className="w-full text-left text-[11px] border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
-                              <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-b border-gray-200 dark:border-gray-700">
-                                <tr>
-                                  <th className="p-2 font-bold">Material</th>
-                                  <th className="p-2 text-right font-bold">Metros / pza</th>
-                                  <th className="p-2 text-right font-bold">Total obra</th>
-                                  <th className="p-2 text-right font-bold">Tramos req.</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-700 dark:text-gray-300">
-                                {filas.length === 0 ? (
-                                  <tr>
-                                    <td colSpan={4} className="p-3 text-center text-gray-400 dark:text-gray-500 italic">
-                                      Este modelo no tiene insumos registrados en su receta.
-                                    </td>
-                                  </tr>
-                                ) : (
-                                  filas.map(f => (
-                                    <tr key={f.key} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                                      <td className="p-2 font-semibold text-gray-800 dark:text-gray-100">{f.nombre}</td>
-                                      <td className="p-2 text-right">{f.metrosPorPieza.toFixed(2)} m</td>
-                                      <td className="p-2 text-right font-bold text-blue-700 dark:text-blue-400">{f.totalMetros.toFixed(2)} m</td>
-                                      <td className="p-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
-                                        {f.tramosRequeridos.toFixed(2)} <span className="text-[10px] text-gray-400">({f.longitudTramo}m)</span>
-                                      </td>
-                                    </tr>
-                                  ))
-                                )}
-                              </tbody>
-                              {filas.length > 0 && (
-                                <tfoot className="bg-gray-100 dark:bg-gray-800/90 border-t border-gray-200 dark:border-gray-700 font-bold text-gray-800 dark:text-gray-100">
-                                  <tr>
-                                    <td colSpan={2} className="p-2 text-right">Total estimado:</td>
-                                    <td className="p-2 text-right text-blue-800 dark:text-blue-300">{totalMetrosObra.toFixed(2)} ml</td>
-                                    <td className="p-2 text-right text-amber-700 dark:text-amber-400">{totalPesoKg.toFixed(2)} kg</td>
-                                  </tr>
-                                </tfoot>
-                              )}
-                            </table>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+          {/* TABLA PRINCIPAL: CATÁLOGO AUTORIZADO POR EL CLIENTE */}
+          <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm overflow-hidden">
+            <div className="p-4 bg-gray-50 dark:bg-gray-800/80 border-b border-gray-200 dark:border-gray-700 flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h3 className="text-sm font-black uppercase tracking-wider text-gray-800 dark:text-white">
+                  Catálogo Autorizado por el Cliente ({catalogo.length} concepto{catalogo.length === 1 ? '' : 's'})
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Precios unitarios contractuales. El control físico de fabricación, pintura y destajos se gestiona en <strong>Taller y Destajos</strong>.
+                </p>
+              </div>
+              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-1.5 rounded-lg text-right">
+                <span className="block text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                  Suma Contractual
+                </span>
+                <span className="text-base font-black text-emerald-800 dark:text-emerald-300">
+                  ${totalContractual.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
               </div>
             </div>
 
-            <div className="bg-gray-50 p-5 rounded-xl border border-gray-200 shadow-sm">
-              <h3 className="font-bold text-gray-800 mb-3 text-sm">2. Costos de Remisión y Destajos (1:1)</h3>
-              <div className="overflow-x-auto mb-5">
-                <table className="w-full text-left text-xs bg-white border rounded-lg">
-                  <thead className="bg-gray-100 border-b">
-                    <tr><th className="p-2 font-bold text-gray-700">Material Extraído</th><th className="p-2 font-bold text-gray-700 text-right">Precio Factura ($/Tramo)</th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {(!obraActiva.preciosFactura || obraActiva.preciosFactura.length === 0) && <tr><td colSpan={2} className="p-4 text-center text-gray-400 italic">Agrega conceptos para cotizar insumos.</td></tr>}
-                    {obraActiva.preciosFactura?.map((pf => {
-                      const mat = materiales.find(m => m.id === pf.materialId);
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-b border-gray-200 dark:border-gray-700">
+                  <tr>
+                    <th className="p-3 font-bold w-24">Código</th>
+                    <th className="p-3 font-bold min-w-[260px]">Concepto / Descripción</th>
+                    <th className="p-3 font-bold text-center w-16">Unidad</th>
+                    <th className="p-3 font-bold text-right w-24">Cantidad</th>
+                    <th className="p-3 font-bold text-right w-32">P.U. Autorizado</th>
+                    <th className="p-3 font-bold text-right w-36 text-emerald-700 dark:text-emerald-400">Importe</th>
+                    <th className="p-3 font-bold text-center w-28">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                  {catalogo.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-gray-400 dark:text-gray-500 italic">
+                        Aún no hay conceptos en el catálogo autorizado. Agrega conceptos manualmente arriba o impórtalos desde un presupuesto guardado.
+                      </td>
+                    </tr>
+                  ) : (
+                    gruposCatalogo.map(([grupo, items]) => {
+                      const subtotalGrupo = items.reduce((acc, it) => acc + (it.importe || 0), 0);
                       return (
-                        <tr key={pf.materialId}>
-                          <td className="p-2 font-medium">{mat?.nombre}</td>
-                          <td className="p-2">
-                            <input type="number" step="0.01" className="w-full p-1 border border-blue-200 rounded text-right font-bold text-blue-700 bg-white" value={pf.costoRealPorMetro} onChange={e => actualizarPrecioFactura(pf.materialId, Number(e.target.value))} />
-                          </td>
-                        </tr>
+                        <Fragment key={grupo}>
+                          <tr className="bg-slate-800 text-white">
+                            <td colSpan={5} className="p-2 px-3 font-black uppercase tracking-wider text-[11px]">
+                              🏷️ {grupo} ({items.length})
+                            </td>
+                            <td className="p-2 px-3 text-right font-black text-emerald-300 text-[11px]">
+                              ${subtotalGrupo.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </td>
+                            <td className="p-2"></td>
+                          </tr>
+                          {items.map((item) => {
+                            const mod = item.modeloId ? modelos.find((m) => m.id === item.modeloId) : undefined;
+                            const esEditando = editandoPartidaId === item.id;
+                            return (
+                              <tr
+                                key={item.id}
+                                className={
+                                  esEditando
+                                    ? 'bg-amber-50 dark:bg-amber-950/40'
+                                    : 'hover:bg-gray-50 dark:hover:bg-gray-800/50'
+                                }
+                              >
+                                <td className="p-3 font-bold text-gray-800 dark:text-gray-100 whitespace-nowrap">
+                                  <div>{item.codigo || '-'}</div>
+                                  {item.lote && (
+                                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                      Lote: {item.lote}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-3 text-gray-700 dark:text-gray-200">
+                                  <div className="flex items-start gap-2.5">
+                                    {mod?.imagenBase64 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setImagenLightbox({ src: mod.imagenBase64!, titulo: mod.nombre })
+                                        }
+                                        className="w-9 h-9 rounded border border-gray-200 dark:border-gray-700 overflow-hidden flex-shrink-0 cursor-zoom-in"
+                                        title="Ver imagen del modelo"
+                                      >
+                                        <img
+                                          src={mod.imagenBase64}
+                                          alt={mod.nombre}
+                                          className="w-full h-full object-cover"
+                                        />
+                                      </button>
+                                    )}
+                                    <div>
+                                      <p className="font-medium leading-snug">{item.descripcion}</p>
+                                      {mod && (
+                                        <span className="inline-block mt-1 text-[10px] bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded font-semibold">
+                                          📐 Modelo: {mod.nombre}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="p-3 text-center font-semibold text-gray-600 dark:text-gray-300">
+                                  {item.unidad}
+                                </td>
+                                <td className="p-3 text-right font-bold text-gray-900 dark:text-white">
+                                  {item.cantidad.toLocaleString('en-US')}
+                                </td>
+                                <td className="p-3 text-right font-semibold text-blue-700 dark:text-blue-300">
+                                  ${item.precioUnitarioAutorizado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </td>
+                                <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">
+                                  ${item.importe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => cargarConceptoParaEditar(item)}
+                                    className="bg-blue-100 dark:bg-blue-950/60 hover:bg-blue-200 dark:hover:bg-blue-900 text-blue-800 dark:text-blue-300 font-bold px-2 py-1 rounded text-[11px] cursor-pointer"
+                                  >
+                                    Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => eliminarConceptoCatalogo(item.id, item.descripcion)}
+                                    className="bg-red-100 dark:bg-red-950/60 hover:bg-red-200 dark:hover:bg-red-900 text-red-700 dark:text-red-300 font-bold px-2 py-1 rounded text-[11px] cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </Fragment>
                       );
-                    }))}
-                  </tbody>
-                </table>
-              </div>
-              
-              <h4 className="font-bold text-gray-800 border-t border-gray-200 pt-3 mb-2 text-xs">Estimación Financiera:</h4>
-              <div className="space-y-1.5 mb-4 max-h-48 overflow-y-auto">
-                {obraActiva.elementos?.map(el => {
-                  const mod = modelos.find(m => m.id === el.modeloId);
-                  const totalAceroPartida = calcularCostoElementoObra(obraActiva, el.modeloId, el.cantidad);
-                  
-                  return (
-                    <div key={'res-' + el.id} className="flex justify-between text-xs bg-white p-2 border rounded shadow-sm">
-                      <span className="font-medium text-gray-700 truncate w-1/2">{el.cantidad}x {mod?.nombre}</span>
-                      <span className="font-bold">
-                        Acero: <span className="text-gray-800">${totalAceroPartida.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span> | Herrero: <span className="text-emerald-600">${totalAceroPartida.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              
-              <div className="bg-gray-900 text-white p-4 rounded-lg shadow">
-                <div className="flex justify-between font-bold text-xs mb-2 pb-2 border-b border-gray-700">
-                  <span>Gran Total Acero Neto:</span>
-                  <span>${granTotalAcero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between font-bold text-base text-emerald-400">
-                  <span>Destajo a Pagar (1:1):</span>
-                  <span>${granTotalAcero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                </div>
-              </div>
+                    })
+                  )}
+                </tbody>
+                {catalogo.length > 0 && (
+                  <tfoot className="bg-gray-900 text-white">
+                    <tr>
+                      <td colSpan={5} className="p-3 text-right font-bold uppercase text-xs tracking-wider">
+                        Monto Contractual Total Autorizado:
+                      </td>
+                      <td className="p-3 text-right font-black text-base text-emerald-400">
+                        ${totalContractual.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
             </div>
           </div>
         </div>
@@ -871,7 +1059,7 @@ export default function Obras() {
             className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 print:hidden"
           >
             <div
-              onClick={e => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
               className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-gray-200 dark:border-gray-700"
             >
               <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
@@ -881,7 +1069,7 @@ export default function Obras() {
                 <button
                   type="button"
                   onClick={() => setImagenLightbox(null)}
-                  className="text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white font-bold px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+                  className="text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white font-bold px-2 py-1 rounded-lg cursor-pointer"
                 >
                   ✕
                 </button>
@@ -900,60 +1088,80 @@ export default function Obras() {
     );
   }
 
+  // ============================================================================
   // VISTA PRINCIPAL: LISTADO Y ALTA DE OBRAS
+  // ============================================================================
   return (
     <div className="space-y-8">
       {errorRed && (
-        <div className="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded-lg text-xs font-bold flex items-center justify-between">
+        <div className="bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-3 rounded-lg text-xs font-bold flex items-center justify-between">
           <span>⚠️ {errorRed}</span>
-          <button type="button" onClick={() => setErrorRed(null)} className="text-red-500 hover:text-red-800 ml-3">✕</button>
+          <button type="button" onClick={() => setErrorRed(null)} className="ml-3 cursor-pointer">✕</button>
         </div>
       )}
+
+      {exitoMsg && (
+        <div className="bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 px-4 py-3 rounded-lg text-xs font-bold flex items-center justify-between">
+          <span>✓ {exitoMsg}</span>
+          <button type="button" onClick={() => setExitoMsg(null)} className="ml-3 cursor-pointer">✕</button>
+        </div>
+      )}
+
       {/* FORMULARIO PARA APERTURAR OBRA */}
-      <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 border-b pb-2 flex items-center gap-2">
+      <div className="bg-white dark:bg-gray-900 p-6 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
+        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 border-b border-gray-200 dark:border-gray-800 pb-2 flex items-center gap-2">
           <span>🏗️</span> Aperturar Nuevo Contrato / Obra
         </h3>
         <form onSubmit={crearObra} className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="md:col-span-2">
-            <label className="block text-xs font-bold text-gray-700 mb-1">Nombre del Proyecto <span className="text-red-500">*</span></label>
-            <input required type="text" name="nombre" placeholder="Ej. Herrería 60u Tesistán" className="w-full p-2.5 border rounded-lg text-sm" value={formData.nombre} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+              Nombre del Proyecto <span className="text-red-500">*</span>
+            </label>
+            <input required type="text" name="nombre" placeholder="Ej. Herrería 60u Tesistán" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.nombre} onChange={manejarCambioForm} />
           </div>
           <div>
-            <label className="block text-xs font-bold text-gray-700 mb-1">Cliente <span className="text-red-500">*</span></label>
-            <input required type="text" name="cliente" placeholder="Ej. GRUPO SAN CARLOS" className="w-full p-2.5 border rounded-lg text-sm" value={formData.cliente} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+              Cliente <span className="text-red-500">*</span>
+            </label>
+            <input required type="text" name="cliente" placeholder="Ej. GRUPO SAN CARLOS" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.cliente} onChange={manejarCambioForm} />
           </div>
           <div className="md:col-span-3">
-            <label className="block text-xs font-bold text-gray-700 mb-1">Descripción de Trabajos (Alcances)</label>
-            <textarea name="descripcion" rows={2} placeholder="Descripción de los alcances de herrería y estructura..." className="w-full p-2.5 border rounded-lg text-sm" value={formData.descripcion} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Descripción de Trabajos (Alcances)</label>
+            <textarea name="descripcion" rows={2} placeholder="Descripción de los alcances de herrería y estructura..." className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.descripcion} onChange={manejarCambioForm} />
           </div>
           <div className="md:col-span-2">
-            <label className="block text-xs font-bold text-gray-700 mb-1">Ubicación de la Obra</label>
-            <input type="text" name="ubicacion" placeholder="Ej. Tesistán, Zapopan" className="w-full p-2.5 border rounded-lg text-sm" value={formData.ubicacion} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Ubicación de la Obra</label>
+            <input type="text" name="ubicacion" placeholder="Ej. Tesistán, Zapopan" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.ubicacion} onChange={manejarCambioForm} />
           </div>
           <div>
-            <label className="block text-xs font-bold text-gray-700 mb-1">Contrato / O.C.</label>
-            <input type="text" name="contrato" placeholder="Ej. 5559" className="w-full p-2.5 border rounded-lg text-sm" value={formData.contrato} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Contrato / O.C.</label>
+            <input type="text" name="contrato" placeholder="Ej. 5559" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.contrato} onChange={manejarCambioForm} />
           </div>
           <div>
-            <label className="block text-xs font-bold text-gray-700 mb-1">Monto Subtotal (Antes IVA) <span className="text-red-500">*</span></label>
-            <input required type="number" step="0.01" name="montoSubtotal" placeholder="0.00" className="w-full p-2.5 border rounded-lg text-sm font-bold text-blue-800" value={formData.montoSubtotal} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+              Monto Contractual Inicial <span className="text-red-500">*</span>
+            </label>
+            <input required type="number" step="0.01" name="montoSubtotal" placeholder="0.00" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm font-bold text-blue-800 dark:text-blue-300 bg-white dark:bg-gray-800" value={formData.montoSubtotal} onChange={manejarCambioForm} />
           </div>
           <div>
-            <label className="block text-xs font-bold text-gray-700 mb-1">Fecha Inicio</label>
-            <input type="date" name="fechaInicio" className="w-full p-2.5 border rounded-lg text-sm" value={formData.fechaInicio} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Fecha Inicio</label>
+            <input type="date" name="fechaInicio" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.fechaInicio} onChange={manejarCambioForm} />
           </div>
           <div>
-            <label className="block text-xs font-bold text-gray-700 mb-1">Fecha Fin (Programa)</label>
-            <input type="date" name="fechaFin" className="w-full p-2.5 border rounded-lg text-sm" value={formData.fechaFin} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Fecha Fin (Programa)</label>
+            <input type="date" name="fechaFin" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.fechaFin} onChange={manejarCambioForm} />
           </div>
           <div className="md:col-span-2">
-            <label className="block text-xs font-bold text-gray-700 mb-1">Ingeniero / Residente Asignado</label>
-            <input type="text" name="residente" placeholder="Ej. Ing. Filiberto Procel" className="w-full p-2.5 border rounded-lg text-sm" value={formData.residente} onChange={manejarCambioForm} />
+            <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Ingeniero / Residente Asignado</label>
+            <input type="text" name="residente" placeholder="Ej. Ing. Filiberto Procel" className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.residente} onChange={manejarCambioForm} />
           </div>
           <div className="md:col-span-3 flex justify-end mt-2">
-            <button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-8 rounded-lg shadow transition-colors text-sm">
-              + Registrar Proyecto
+            <button
+              type="submit"
+              disabled={guardandoObra}
+              className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-2.5 px-8 rounded-lg shadow transition-colors text-sm cursor-pointer"
+            >
+              {guardandoObra ? 'Guardando...' : '+ Registrar Proyecto'}
             </button>
           </div>
         </form>
@@ -962,45 +1170,45 @@ export default function Obras() {
       {/* MODAL PARA EDITAR OBRA */}
       {modalEditarObra && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-200 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b pb-3 mb-4">
-              <h3 className="font-bold text-lg text-gray-900 flex items-center gap-2">
+          <div className="bg-white dark:bg-gray-900 rounded-xl shadow-2xl max-w-2xl w-full p-6 border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3 mb-4">
+              <h3 className="font-bold text-lg text-gray-900 dark:text-white flex items-center gap-2">
                 <span>✏️</span> Modificar Datos de la Obra
               </h3>
-              <button onClick={() => setModalEditarObra(false)} className="text-gray-400 hover:text-gray-600 font-bold">✕</button>
+              <button onClick={() => setModalEditarObra(false)} className="text-gray-400 hover:text-gray-600 font-bold cursor-pointer">✕</button>
             </div>
             <form onSubmit={guardarEdicionObra} className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="md:col-span-2">
-                <label className="block text-xs font-bold text-gray-700 mb-1">Nombre del Proyecto <span className="text-red-500">*</span></label>
-                <input required type="text" name="nombre" className="w-full p-2 border rounded text-sm" value={formData.nombre} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Nombre del Proyecto <span className="text-red-500">*</span></label>
+                <input required type="text" name="nombre" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.nombre} onChange={manejarCambioForm} />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Cliente <span className="text-red-500">*</span></label>
-                <input required type="text" name="cliente" className="w-full p-2 border rounded text-sm" value={formData.cliente} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Cliente <span className="text-red-500">*</span></label>
+                <input required type="text" name="cliente" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.cliente} onChange={manejarCambioForm} />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Contrato / O.C.</label>
-                <input type="text" name="contrato" className="w-full p-2 border rounded text-sm" value={formData.contrato} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Contrato / O.C.</label>
+                <input type="text" name="contrato" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.contrato} onChange={manejarCambioForm} />
               </div>
               <div className="md:col-span-2">
-                <label className="block text-xs font-bold text-gray-700 mb-1">Descripción</label>
-                <textarea name="descripcion" rows={2} className="w-full p-2 border rounded text-sm" value={formData.descripcion} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Descripción</label>
+                <textarea name="descripcion" rows={2} className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.descripcion} onChange={manejarCambioForm} />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Ubicación</label>
-                <input type="text" name="ubicacion" className="w-full p-2 border rounded text-sm" value={formData.ubicacion} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Ubicación</label>
+                <input type="text" name="ubicacion" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.ubicacion} onChange={manejarCambioForm} />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Monto Subtotal</label>
-                <input required type="number" step="0.01" name="montoSubtotal" className="w-full p-2 border rounded text-sm font-bold" value={formData.montoSubtotal} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Monto Contractual</label>
+                <input required type="number" step="0.01" name="montoSubtotal" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm font-bold bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.montoSubtotal} onChange={manejarCambioForm} />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Residente</label>
-                <input type="text" name="residente" className="w-full p-2 border rounded text-sm" value={formData.residente} onChange={manejarCambioForm} />
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Residente</label>
+                <input type="text" name="residente" className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white" value={formData.residente} onChange={manejarCambioForm} />
               </div>
-              <div className="flex justify-end gap-2 md:col-span-2 pt-3 border-t mt-2">
-                <button type="button" onClick={() => setModalEditarObra(false)} className="px-4 py-2 border rounded text-xs font-bold text-gray-600">Cancelar</button>
-                <button type="submit" className="px-5 py-2 bg-blue-600 text-white rounded text-xs font-bold hover:bg-blue-700 shadow">Guardar Cambios</button>
+              <div className="flex justify-end gap-2 md:col-span-2 pt-3 border-t border-gray-200 dark:border-gray-700 mt-2">
+                <button type="button" onClick={() => setModalEditarObra(false)} className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded text-xs font-bold text-gray-600 dark:text-gray-300 cursor-pointer">Cancelar</button>
+                <button type="submit" className="px-5 py-2 bg-blue-600 text-white rounded text-xs font-bold hover:bg-blue-700 shadow cursor-pointer">Guardar Cambios</button>
               </div>
             </form>
           </div>
@@ -1009,60 +1217,74 @@ export default function Obras() {
 
       {/* LISTADO DE OBRAS ACTIVAS */}
       <div>
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
+        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
           <span>📁</span> Expedientes de Obras Activas ({obras.length})
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {obras.length === 0 ? (
-            <div className="col-span-full bg-white p-10 text-center rounded-xl border border-dashed border-gray-300 text-gray-400">
+            <div className="col-span-full bg-white dark:bg-gray-900 p-10 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700 text-gray-400">
               No hay obras dadas de alta en el sistema.
             </div>
           ) : (
-            obras.map(obra => {
-              const presDeObra = presupuestos.filter(p => p.obraId === obra.id || p.desarrollo?.toLowerCase() === obra.nombre?.toLowerCase());
+            obras.map((obra) => {
+              const presDeObra = presupuestos.filter(
+                (p) =>
+                  p.obraId === obra.id ||
+                  (p.desarrollo && obra.nombre && p.desarrollo.toLowerCase() === obra.nombre.toLowerCase())
+              );
+              const cantConceptos = obra.catalogoAutorizado?.length || 0;
+              const montoMostrar =
+                cantConceptos > 0
+                  ? (obra.catalogoAutorizado || []).reduce((acc, it) => acc + (it.importe || 0), 0)
+                  : obra.montoSubtotal || 0;
+
               return (
-                <div key={obra.id} className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm hover:shadow-md transition-shadow relative flex flex-col justify-between">
+                <div
+                  key={obra.id}
+                  className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm hover:shadow-md transition-shadow relative flex flex-col justify-between"
+                >
                   <div>
                     <div className="flex justify-between items-start gap-2 mb-2">
-                      <h4 className="font-extrabold text-base text-gray-900 pr-2">{obra.nombre}</h4>
-                      <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full">
+                      <h4 className="font-extrabold text-base text-gray-900 dark:text-white pr-2">{obra.nombre}</h4>
+                      <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 rounded-full">
                         {obra.estatus}
                       </span>
                     </div>
-                    <p className="text-xs text-gray-600 mb-2 font-medium">{obra.cliente}</p>
-                    <div className="text-xs text-gray-500 space-y-1 mb-3">
+                    <p className="text-xs text-gray-600 dark:text-gray-300 mb-2 font-medium">{obra.cliente}</p>
+                    <div className="text-xs text-gray-500 dark:text-gray-400 space-y-1 mb-3">
                       <p><strong>Residente:</strong> {obra.residente || 'Sin asignar'}</p>
                       <p><strong>Contrato:</strong> {obra.contrato || 'N/A'}</p>
-                      <p><strong>Subtotal:</strong> ${(obra.montoSubtotal || 0).toLocaleString()}</p>
+                      <p><strong>Monto Contractual:</strong> ${montoMostrar.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                      <p><strong>Catálogo:</strong> {cantConceptos} concepto(s) • {obra.elementos?.length || 0} modelo(s)</p>
                     </div>
 
                     {presDeObra.length > 0 && (
-                      <div className="mb-3 bg-blue-50/70 p-2 rounded text-[11px] text-blue-800 font-semibold border border-blue-200/60">
+                      <div className="mb-3 bg-blue-50/70 dark:bg-blue-950/40 p-2 rounded text-[11px] text-blue-800 dark:text-blue-300 font-semibold border border-blue-200/60 dark:border-blue-800/60">
                         📝 {presDeObra.length} presupuesto(s) vinculado(s)
                       </div>
                     )}
                   </div>
 
-                  <div className="space-y-2 pt-2 border-t border-gray-100">
+                  <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-gray-800">
                     <button
                       type="button"
                       onClick={() => setObraActiva(obra)}
-                      className="w-full bg-gray-900 hover:bg-gray-800 text-white py-2 rounded-lg text-xs font-bold transition-colors shadow"
+                      className="w-full bg-gray-900 dark:bg-blue-600 hover:bg-gray-800 dark:hover:bg-blue-700 text-white py-2 rounded-lg text-xs font-bold transition-colors shadow cursor-pointer"
                     >
-                      Abrir Cuantificación y Destajos
+                      Abrir Catálogo Autorizado
                     </button>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => abrirEdicionObra(obra)}
-                        className="bg-yellow-50 hover:bg-yellow-100 text-yellow-800 border border-yellow-200 py-1.5 rounded-lg text-xs font-bold transition-colors text-center"
+                        className="bg-yellow-50 dark:bg-yellow-950/50 hover:bg-yellow-100 dark:hover:bg-yellow-900/60 text-yellow-800 dark:text-yellow-300 border border-yellow-200 dark:border-yellow-800 py-1.5 rounded-lg text-xs font-bold transition-colors text-center cursor-pointer"
                       >
                         ✏️ Editar
                       </button>
                       <button
                         type="button"
                         onClick={() => eliminarObra(obra.id, obra.nombre)}
-                        className="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 py-1.5 rounded-lg text-xs font-bold transition-colors text-center"
+                        className="bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 py-1.5 rounded-lg text-xs font-bold transition-colors text-center cursor-pointer"
                       >
                         🗑️ Borrar
                       </button>
