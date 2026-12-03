@@ -1,4 +1,4 @@
-import { useState, useEffect, Fragment } from 'react';
+import { useState, useEffect, useRef, Fragment } from 'react';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
@@ -94,6 +94,11 @@ export default function Presupuestos() {
     // Formato de impresión PDF ('presupuesto' | 'materiales')
     const [formatoImpresion, setFormatoImpresion] = useState<'presupuesto' | 'materiales'>('presupuesto');
     const [cargandoPresupuestos, setCargandoPresupuestos] = useState(true);
+
+    // Vista dividida: tabla de conceptos con scroll interno para no tener que subir al formulario
+    const [tablaDeslizable, setTablaDeslizable] = useState(true);
+    const tablaScrollRef = useRef<HTMLDivElement | null>(null);
+    const formConceptoRef = useRef<HTMLDivElement | null>(null);
 
     // VIGILANTE DE FIREBASE SOLO PARA PRESUPUESTOS (modelos/materiales/obras vienen del Contexto ERP)
     useEffect(() => {
@@ -923,6 +928,15 @@ export default function Presupuestos() {
                 setLargo('');
                 setAncho('');
                 setTipoPintura('Ninguna');
+
+                if (tablaDeslizable && tablaScrollRef.current) {
+                    setTimeout(() => {
+                        tablaScrollRef.current?.scrollTo({
+                            top: tablaScrollRef.current.scrollHeight,
+                            behavior: 'smooth'
+                        });
+                    }, 150);
+                }
             } catch (error) {
                 console.error('Error al agregar partida:', error);
                 alert('Error al agregar partida.');
@@ -944,7 +958,7 @@ export default function Presupuestos() {
         setLargo(p.largo ? p.largo.toString() : '');
         setAncho(p.ancho ? p.ancho.toString() : '');
         setTipoPintura(p.tipoPintura || 'Ninguna');
-        window.scrollTo({ top: 300, behavior: 'smooth' });
+        formConceptoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     };
 
     // CANCELAR EDICIÓN DE PARTIDA
@@ -1837,7 +1851,7 @@ export default function Presupuestos() {
                             </div>
                         )}
 
-                        <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+                        <div className={`space-y-2 overflow-y-auto pr-1 ${tablaDeslizable ? 'max-h-[235px]' : 'max-h-[460px]'}`}>
                             {(!presupuestoActivo.preciosMateriales || presupuestoActivo.preciosMateriales.length === 0) && (
                                 <p className="text-xs italic text-gray-400 bg-gray-50 p-3 rounded">
                                     Agrega conceptos al presupuesto para ver aquí los perfiles necesarios.
@@ -1963,7 +1977,7 @@ export default function Presupuestos() {
                     </div>
 
                     {/* PANEL DERECHO: AGREGAR O MODIFICAR CONCEPTO */}
-                    <div className="xl:col-span-7 bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
+                    <div ref={formConceptoRef} className="xl:col-span-7 bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
                         <div className="flex justify-between items-center mb-3 border-b pb-2">
                             <h3 className="font-bold text-gray-800 text-sm flex items-center gap-2">
                                 <span>📐</span>
@@ -2235,7 +2249,7 @@ export default function Presupuestos() {
                 </div>
 
                 {/* TABLA DE PARTIDAS COTIZADAS */}
-                <div className="overflow-x-auto bg-white rounded-xl border border-gray-200 shadow-sm mt-6">
+                <div className="bg-white rounded-xl border border-gray-200 shadow-sm mt-6 overflow-hidden">
                     <div className="p-3 bg-gray-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-3">
                         <div>
                             <span className="text-xs font-bold uppercase tracking-wider text-gray-700 mr-2">
@@ -2245,17 +2259,36 @@ export default function Presupuestos() {
                                 Precios calculados con base en el acero y pintura
                             </span>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setInputNuevaPartida('');
-                                setModalAgregarPartida(true);
-                            }}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-lg text-xs shadow flex items-center gap-1.5 transition-all cursor-pointer hover:shadow-md"
-                        >
-                            <span className="text-sm">➕</span>
-                            <span>Agregar Partida</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setTablaDeslizable(prev => !prev)}
+                                className={`font-bold px-3 py-2 rounded-lg text-xs border transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                                    tablaDeslizable
+                                        ? 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
+                                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                                }`}
+                                title={
+                                    tablaDeslizable
+                                        ? 'Tabla con scroll interno activa (mantiene visible el formulario superior). Haz clic para expandir toda la tabla.'
+                                        : 'Tabla expandida. Haz clic para activar la vista dividida con scroll interno.'
+                                }
+                            >
+                                <span>{tablaDeslizable ? '📌' : '↕️'}</span>
+                                <span>{tablaDeslizable ? 'Tabla Deslizable: Activa' : 'Expandir / Fijar Tabla'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setInputNuevaPartida('');
+                                    setModalAgregarPartida(true);
+                                }}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-lg text-xs shadow flex items-center gap-1.5 transition-all cursor-pointer hover:shadow-md"
+                            >
+                                <span className="text-sm">➕</span>
+                                <span>Agregar Partida</span>
+                            </button>
+                        </div>
                     </div>
 
                     {/* BARRA DE PARTIDAS / PROTOTIPOS */}
@@ -2301,8 +2334,12 @@ export default function Presupuestos() {
                         </button>
                     </div>
 
+                    <div
+                        ref={tablaScrollRef}
+                        className={tablaDeslizable ? 'overflow-auto max-h-[46vh] min-h-[260px]' : 'overflow-x-auto'}
+                    >
                     <table className="w-full text-left text-xs whitespace-nowrap">
-                        <thead className="bg-gray-100 border-b text-gray-700">
+                        <thead className="bg-gray-100 border-b text-gray-700 sticky top-0 z-10 shadow-sm">
                             <tr>
                                 {presupuestoActivo.mostrarLote && (
                                     <th className="p-2.5 min-w-[70px] text-indigo-900 bg-indigo-50/70 font-black">Lote</th>
@@ -2358,7 +2395,7 @@ export default function Presupuestos() {
                                                             type="button"
                                                             onClick={() => {
                                                                 setPartidaSeleccionada(nomPartida);
-                                                                window.scrollTo({ top: 380, behavior: 'smooth' });
+                                                                formConceptoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                                                             }}
                                                             className="bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold px-2.5 py-1 rounded shadow-sm transition-colors flex items-center gap-1 cursor-pointer"
                                                             title={`Añadir concepto a ${nomPartida}`}
@@ -2502,6 +2539,7 @@ export default function Presupuestos() {
                             })}
                         </tbody>
                     </table>
+                    </div>
                 </div>
 
                 {/* PIE FINANCIERO Y RESUMEN */}
