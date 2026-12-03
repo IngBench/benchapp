@@ -530,6 +530,9 @@ export default function App() {
                   puedeEditarPrecioDestajo={
                     perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
                   }
+                  puedeVerDestajos={
+                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
+                  }
                 />
               )}
               {activeView === 'materiales' && <CatalogoMateriales />}

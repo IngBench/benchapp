@@ -55,11 +55,13 @@ function obtenerUltimaFechaEtapa(movs: MovimientoProduccion[], etapa: EtapaProdu
 export interface DestajosTallerProps {
   esAdmin?: boolean;
   puedeEditarPrecioDestajo?: boolean;
+  puedeVerDestajos?: boolean;
 }
 
 export default function DestajosTaller({
   esAdmin = false,
   puedeEditarPrecioDestajo = false,
+  puedeVerDestajos = false,
 }: DestajosTallerProps = {}) {
   const { obras: obrasCloud, modelos, materiales, cargandoObras, errorDatos } = useErpData();
   const [obras, setObras] = useState<Obra[]>(obrasCloud);
@@ -456,7 +458,7 @@ export default function DestajosTaller({
   // Confirmar pago/liquidación de destajos (estrictamente limitado a piezas instaladas)
   const confirmarPagoDestajo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!obraActiva || !modalPago || guardando) return;
+    if (!puedeVerDestajos || !obraActiva || !modalPago || guardando) return;
 
     const cantPagar = Math.floor(Number(modalPago.cantidadPagar));
     if (!Number.isFinite(cantPagar) || cantPagar <= 0) {
@@ -531,7 +533,7 @@ export default function DestajosTaller({
       {/* SELECTOR DE OBRA */}
       <div className="bg-gray-900 p-4 rounded-xl text-white flex flex-wrap gap-4 items-center shadow-lg">
         <h2 className="font-black text-lg flex items-center gap-2">
-          <span>👨‍🏭</span> Control de Taller, Pintura y Destajos
+          <span>👨‍🏭</span> {puedeVerDestajos ? 'Control de Taller, Pintura y Destajos' : 'Control de Taller, Pintura y Montaje'}
         </h2>
         <select
           className="flex-1 min-w-[260px] p-2.5 border border-gray-700 bg-gray-800 text-white rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500"
@@ -545,7 +547,9 @@ export default function DestajosTaller({
           <option value="">
             {cargandoObras
               ? 'Cargando obras desde la nube...'
-              : '-- Seleccione una Obra para controlar producción y destajos --'}
+              : puedeVerDestajos
+                ? '-- Seleccione una Obra para controlar producción y destajos --'
+                : '-- Seleccione una Obra para controlar producción --'}
           </option>
           {obras.map((o) => (
             <option key={o.id} value={o.id}>
@@ -967,9 +971,10 @@ export default function DestajosTaller({
           </div>
 
           {/* ==================================================================== */}
-          {/* SECCIÓN 2: LIQUIDACIÓN DE DESTAJOS (CONECTADA A INSTALADAS) */}
+          {/* SECCIÓN 2: LIQUIDACIÓN DE DESTAJOS (SOLO ADMINISTRADOR Y ADMINISTRACIÓN) */}
           {/* ==================================================================== */}
-          <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
+          {puedeVerDestajos && (
+            <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
             <div className="mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
               <h3 className="font-black text-gray-900 dark:text-white text-base">
                 2. Liquidación de Destajos (Conectado a Piezas Instaladas)
@@ -1135,6 +1140,7 @@ export default function DestajosTaller({
               </div>
             </div>
           </div>
+          )}
         </>
       )}
 
@@ -1223,7 +1229,7 @@ export default function DestajosTaller({
       )}
 
       {/* MODAL PARA REGISTRAR PAGO DE DESTAJO */}
-      {modalPago && (
+      {puedeVerDestajos && modalPago && (
         <div
           onClick={() => setModalPago(null)}
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
