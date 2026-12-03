@@ -975,6 +975,34 @@ export default function Presupuestos() {
         setTipoPintura('Ninguna');
     };
 
+    // AUTOCOMPLETAR DATOS DESDE EL ÚLTIMO CONCEPTO CON EL MISMO MODELO EN ESTE PRESUPUESTO
+    const handleSeleccionarModelo = (nuevoModeloId: string) => {
+        setModeloSel(nuevoModeloId);
+        if (!nuevoModeloId || partidaEditandoId) return;
+
+        const partidasExistentes = presupuestoActivo?.partidas || [];
+        let ultimoMatch: PartidaPresupuesto | undefined;
+        for (let i = partidasExistentes.length - 1; i >= 0; i--) {
+            if (partidasExistentes[i].modeloId === nuevoModeloId) {
+                ultimoMatch = partidasExistentes[i];
+                break;
+            }
+        }
+
+        if (ultimoMatch) {
+            setCodigo(ultimoMatch.codigo || '');
+            setDescripcion(ultimoMatch.descripcion || '');
+            setLargo(ultimoMatch.largo ? String(ultimoMatch.largo) : '');
+            setAncho(ultimoMatch.ancho ? String(ultimoMatch.ancho) : '');
+            setTipoPintura(ultimoMatch.tipoPintura || 'Ninguna');
+        } else {
+            const mod = modelos.find(m => m.id === nuevoModeloId);
+            if (mod && !descripcion) {
+                setDescripcion(mod.nombre);
+            }
+        }
+    };
+
     // ALTERNAR COLUMNA LOTE EN ESTE PRESUPUESTO
     const toggleColumnaLote = async () => {
         if (!presupuestoActivo) return;
@@ -2128,11 +2156,7 @@ export default function Presupuestos() {
                                     <select
                                         className="w-full p-2 border border-gray-300 rounded text-sm bg-white focus:ring-1 focus:ring-blue-500"
                                         value={modeloSel}
-                                        onChange={e => {
-                                            setModeloSel(e.target.value);
-                                            const mod = modelos.find(m => m.id === e.target.value);
-                                            if (mod && !descripcion) setDescripcion(mod.nombre);
-                                        }}
+                                        onChange={e => handleSeleccionarModelo(e.target.value)}
                                     >
                                         <option value="">Selecciona modelo...</option>
                                         {modelos.map(m => (
