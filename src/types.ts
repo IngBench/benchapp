@@ -27,6 +27,7 @@ export interface ElementoObra {
     cantTerminados?: number;
     cantInstalados?: number;
     cantPagados?: number;
+    precioDestajoManual?: number;
 }
 
 export interface PrecioFactura {

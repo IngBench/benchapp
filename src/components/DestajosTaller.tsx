@@ -64,6 +64,41 @@ export default function DestajosTaller() {
         }, 500);
     };
 
+    // FUNCIÓN PARA ACTUALIZAR PRECIO MANUAL DE DESTAJO POR MODELO (OPTIMISTA + DEBOUNCE 500ms)
+    const actualizarPrecioManual = (elementoId: string, valorTexto: string) => {
+        if (!obraActiva) return;
+        const limpio = valorTexto.trim();
+        const numero = limpio === '' ? null : Number(limpio);
+        if (numero !== null && (!Number.isFinite(numero) || numero < 0)) return;
+
+        const elementosActualizados = obraActiva.elementos.map(el => {
+            if (el.id !== elementoId) return el;
+            if (numero === null || numero === 0) {
+                const { precioDestajoManual: _omit, ...resto } = el;
+                return resto;
+            }
+            return { ...el, precioDestajoManual: numero };
+        });
+
+        setObras(prev =>
+            prev.map(o => (o.id === obraActiva.id ? { ...o, elementos: elementosActualizados } : o))
+        );
+
+        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+        const obraIdTarget = obraActiva.id;
+        debounceTimerRef.current = setTimeout(async () => {
+            try {
+                await updateDoc(doc(db, 'obras', obraIdTarget), {
+                    elementos: elementosActualizados
+                });
+                setErrorRed(null);
+            } catch (error) {
+                console.error("Error al actualizar precio manual de destajo en la nube:", error);
+                setErrorRed("No se pudo guardar el precio manual en la nube. Verifica tu conexión e intenta de nuevo.");
+            }
+        }, 500);
+    };
+
     // Cálculos globales de la obra seleccionada
     let granTotalDestajo = 0;
     let granTotalPagado = 0;
@@ -147,6 +182,7 @@ export default function DestajosTaller() {
                                         <th className="p-3 font-bold">Elemento / Modelo</th>
                                         <th className="p-3 text-center font-bold">Meta Total</th>
                                         <th className="p-3 text-right font-bold text-gray-300">P.U. Destajo (1 pz)</th>
+                                        <th className="p-3 text-center font-bold text-amber-300 bg-gray-700/80">P.U. Manual (1 pz)</th>
                                         <th className="p-3 text-center font-bold text-green-300 bg-gray-700">Pzas Pagadas</th>
                                         <th className="p-3 text-right font-bold text-blue-300">Monto Abonado</th>
                                         <th className="p-3 text-right font-bold text-red-300">Saldo Pendiente</th>
@@ -156,15 +192,21 @@ export default function DestajosTaller() {
                                     {obraActiva.elementos.map(el => {
                                         const mod = modelos.find(m => m.id === el.modeloId);
 
-                                        // Calcular el Precio Unitario (P.U.) de Destajo por 1 sola pieza
-                                        let destajoUnitario = 0;
+                                        // Calcular el Precio Unitario (P.U.) de Destajo por 1 sola pieza con base en acero
+                                        let destajoCalculado = 0;
                                         mod?.receta.forEach(req => {
                                             const mat = materiales.find(m => m.id === req.materialId);
                                             const longitudVenta = mat?.longitudTramo || 6;
                                             const precioObj = obraActiva.preciosFactura.find(p => p.materialId === req.materialId);
                                             const precioPorTramo = precioObj ? precioObj.costoRealPorMetro : 0;
-                                            destajoUnitario += (req.cantidadMetros * (precioPorTramo / longitudVenta));
+                                            destajoCalculado += (req.cantidadMetros * (precioPorTramo / longitudVenta));
                                         });
+
+                                        const tienePrecioManual =
+                                            typeof el.precioDestajoManual === 'number' && el.precioDestajoManual > 0;
+                                        const destajoUnitario = tienePrecioManual
+                                            ? el.precioDestajoManual!
+                                            : destajoCalculado;
 
                                         const totalAPagar = destajoUnitario * el.cantidad;
                                         const pzasPagadas = el.cantPagados || 0;
@@ -178,7 +220,24 @@ export default function DestajosTaller() {
                                             <tr key={el.id} className="hover:bg-gray-50">
                                                 <td className="p-3 font-medium text-gray-800">{mod?.nombre}</td>
                                                 <td className="p-3 text-center font-bold text-gray-600">{el.cantidad} pz</td>
-                                                <td className="p-3 text-right text-gray-600">${destajoUnitario.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                <td className={`p-3 text-right ${tienePrecioManual ? 'text-gray-400 line-through' : 'text-gray-600 font-medium'}`}>
+                                                    ${destajoCalculado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </td>
+                                                <td className="p-3 text-center bg-amber-50/60">
+                                                    <div className="inline-flex items-center border border-amber-300 rounded bg-white px-2 py-0.5 shadow-inner focus-within:ring-2 focus-within:ring-amber-400">
+                                                        <span className="text-amber-700 font-bold text-xs mr-1">$</span>
+                                                        <input
+                                                            type="number"
+                                                            step="0.01"
+                                                            min="0"
+                                                            placeholder={destajoCalculado.toFixed(2)}
+                                                            className="w-24 text-right font-bold text-amber-800 bg-transparent outline-none text-sm placeholder:text-gray-300 placeholder:font-normal"
+                                                            value={el.precioDestajoManual ?? ''}
+                                                            onChange={e => actualizarPrecioManual(el.id, e.target.value)}
+                                                            title="Deja vacío para usar el P.U. Destajo calculado automáticamente"
+                                                        />
+                                                    </div>
+                                                </td>
                                                 <td className="p-3 text-center bg-gray-100">
                                                     <input type="number" min="0" max={el.cantidad} className="w-16 p-1 border border-gray-400 rounded text-center font-black text-green-700 shadow-inner"
                                                         value={pzasPagadas} onChange={e => actualizarAvance(el.id, 'cantPagados', Number(e.target.value))} />
