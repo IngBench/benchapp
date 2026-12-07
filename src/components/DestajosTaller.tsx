@@ -140,14 +140,18 @@ function obtenerUltimaFechaEtapa(movs: MovimientoProduccion[], etapa: EtapaProdu
 
 export interface DestajosTallerProps {
   esAdmin?: boolean;
+  puedeVerMaterialesConPrecio?: boolean;
+  puedeVerSeccionDestajos?: boolean;
   puedeEditarPrecioDestajo?: boolean;
-  puedeVerDestajos?: boolean;
+  puedeMarcarPagoDestajo?: boolean;
 }
 
 export default function DestajosTaller({
   esAdmin = false,
+  puedeVerMaterialesConPrecio = false,
+  puedeVerSeccionDestajos = false,
   puedeEditarPrecioDestajo = false,
-  puedeVerDestajos = false,
+  puedeMarcarPagoDestajo = false,
 }: DestajosTallerProps = {}) {
   const { obras: obrasCloud, modelos, materiales, cargandoObras, errorDatos } = useErpData();
   const [obras, setObras] = useState<Obra[]>(obrasCloud);
@@ -566,8 +570,11 @@ export default function DestajosTaller({
     const existentes = obraActiva.destajosSemanales || [];
     const semActual = existentes.find((s) => s.clave === claveSemana);
 
-    // Si la semana ya está marcada como pagada, Taller no puede modificarla
-    if (semActual?.pagada && !puedeVerDestajos) {
+    // Solo usuarios con acceso a la sección de destajos pueden capturar proyección/real
+    if (!puedeVerSeccionDestajos) return;
+
+    // Si la semana ya está marcada como pagada, solo Admin / Administración puede modificarla
+    if (semActual?.pagada && !puedeMarcarPagoDestajo) {
       setErrorRed('Esta semana ya fue liquidada/pagada y está bloqueada para edición.');
       return;
     }
@@ -649,7 +656,7 @@ export default function DestajosTaller({
 
   // Marcar / desmarcar una semana como Pagada (solo Admin y Administración)
   const toggleSemanaPagada = async (claveSemana: string, anio: number, semana: number) => {
-    if (!puedeVerDestajos || !obraActiva || guardando) return;
+    if (!puedeMarcarPagoDestajo || !obraActiva || guardando) return;
     const existentes = obraActiva.destajosSemanales || [];
     const semActual = existentes.find((s) => s.clave === claveSemana);
     const nuevoEstado = !semActual?.pagada;
@@ -1288,7 +1295,7 @@ export default function DestajosTaller({
   let granTotalRealDinero = 0;
   let granTotalPagadoDinero = 0;
 
-  if (obraActiva && puedeVerDestajos) {
+  if (obraActiva && puedeVerSeccionDestajos) {
     elementosObra.forEach((el) => {
       const { aplicado } = calcularCostoDestajoUnitario(el);
       granTotalContratado += (el.cantidad || 0) * aplicado;
@@ -1344,7 +1351,7 @@ export default function DestajosTaller({
       {/* SELECTOR DE OBRA */}
       <div className="bg-gray-900 p-4 rounded-xl text-white flex flex-wrap gap-4 items-center shadow-lg">
         <h2 className="font-black text-lg flex items-center gap-2">
-          <span>👨‍🏭</span> {puedeVerDestajos ? 'Control de Taller, Pintura y Destajos' : 'Control de Taller, Pintura y Montaje'}
+          <span>👨‍🏭</span> {puedeVerSeccionDestajos ? 'Control de Taller, Pintura y Destajos' : 'Control de Taller, Pintura y Montaje'}
         </h2>
         <select
           className="flex-1 min-w-[260px] p-2.5 border border-gray-700 bg-gray-800 text-white rounded-lg text-sm font-medium focus:ring-2 focus:ring-blue-500"
@@ -1360,7 +1367,7 @@ export default function DestajosTaller({
           <option value="">
             {cargandoObras
               ? 'Cargando obras desde la nube...'
-              : puedeVerDestajos
+              : puedeVerSeccionDestajos
                 ? '-- Seleccione una Obra para controlar producción y destajos --'
                 : '-- Seleccione una Obra para controlar producción --'}
           </option>
@@ -1878,7 +1885,7 @@ export default function DestajosTaller({
                                       <th className="p-2 font-bold">Perfil / Material</th>
                                       <th className="p-2 text-center font-bold">Metros / pza</th>
                                       <th className="p-2 text-center font-bold">Total Obra ({el.cantidad} pz)</th>
-                                      {puedeVerDestajos && (
+                                      {puedeVerMaterialesConPrecio && (
                                         <th className="p-2 text-right font-bold">Costo Material / pza</th>
                                       )}
                                       {esAdmin && <th className="p-2 text-center font-bold w-14">Quitar</th>}
@@ -1888,7 +1895,7 @@ export default function DestajosTaller({
                                     {(esAdmin ? recetaBorrador : recetaEfectiva).length === 0 ? (
                                       <tr>
                                         <td
-                                          colSpan={3 + (puedeVerDestajos ? 1 : 0) + (esAdmin ? 1 : 0)}
+                                          colSpan={3 + (puedeVerMaterialesConPrecio ? 1 : 0) + (esAdmin ? 1 : 0)}
                                           className="p-4 text-center text-gray-400 italic"
                                         >
                                           Sin materiales asignados a este modelo.
@@ -1960,7 +1967,7 @@ export default function DestajosTaller({
                                                 ({tramosEst} trm)
                                               </span>
                                             </td>
-                                            {puedeVerDestajos && (
+                                            {puedeVerMaterialesConPrecio && (
                                               <td className="p-2 text-right font-bold text-emerald-700 dark:text-emerald-400">
                                                 ${costoPza.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                               </td>
@@ -2082,7 +2089,7 @@ export default function DestajosTaller({
           {/* ==================================================================== */}
           {/* SECCIÓN 2: LISTA CONSOLIDADA DE MATERIALES Y PRECIOS BASE (ADMIN Y ADMINISTRACIÓN) */}
           {/* ==================================================================== */}
-          {puedeVerDestajos && (
+          {puedeVerMaterialesConPrecio && (
             <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
               <div className="flex flex-wrap justify-between items-center gap-2 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
                 <div>
@@ -2187,25 +2194,27 @@ export default function DestajosTaller({
           )}
 
           {/* ==================================================================== */}
-          {/* SECCIÓN 3 (O 2 PARA TALLER): PROGRAMACIÓN SEMANAL Y LIQUIDACIÓN DE DESTAJOS */}
-          {/* Taller captura Proyección (lunes) y Real (viernes) sin precios.      */}
-          {/* Admin y Administración capturan precio manual (con ref. de material),*/}
-          {/* ven montos Proyectado ($) / A Pagar ($) y marcan semanas pagadas.    */}
+          {/* SECCIÓN 3 (O 2 PARA ADMIN DE TALLER): LIQUIDACIÓN SEMANAL DE DESTAJOS */}
+          {/* Oculta para el rol "Taller".                                         */}
+          {/* "Administrador de Taller": captura Proy./Real y ve precios/totales $,*/}
+          {/* sin editar precios ni marcar pagado.                                 */}
+          {/* "Admin" y "Administración": control completo (precios + marcar pago).*/}
           {/* ==================================================================== */}
-          <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
-            <div className="flex flex-wrap justify-between items-start gap-3 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
-              <div>
-                <h3 className="font-black text-gray-900 dark:text-white text-base">
-                  {puedeVerDestajos
-                    ? '3. Liquidación de Destajos Semanal (Proyectado vs. Real)'
-                    : '2. Programación Semanal de Destajos (Proyectado vs. Real)'}
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {puedeVerDestajos
-                    ? 'Taller captura la proyección (lunes) y el avance real (viernes). Administración define el precio manual tomando como referencia el costo de material y liquida por semana.'
-                    : 'Captura al inicio de semana tu proyección (Proy.) y el viernes las piezas realmente terminadas (Real) por cada modelo.'}
-                </p>
-              </div>
+          {puedeVerSeccionDestajos && (
+            <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
+              <div className="flex flex-wrap justify-between items-start gap-3 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
+                <div>
+                  <h3 className="font-black text-gray-900 dark:text-white text-base">
+                    {puedeVerMaterialesConPrecio
+                      ? '3. Liquidación de Destajos Semanal (Proyectado vs. Real)'
+                      : '2. Liquidación de Destajos Semanal (Proyectado vs. Real)'}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {puedeEditarPrecioDestajo
+                      ? 'Administrador de Taller captura la proyección (lunes) y el avance real (viernes). Administración define el precio manual con referencia de materiales y liquida por semana.'
+                      : 'Captura al inicio de semana la proyección (lunes) y el viernes el avance real para calcular el monto a liquidar. Los precios y estatus de pago son definidos por Administración.'}
+                  </p>
+                </div>
 
               {/* Controles de Año y Filtro rápido de semanas */}
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -2300,10 +2309,10 @@ export default function DestajosTaller({
                             </span>
                           </div>
 
-                          {/* Precio Destajo Unitario Manual (SOLO Admin y Administración) */}
-                          {puedeVerDestajos && (
-                            <div className="mt-1.5 flex flex-col items-center gap-0.5">
-                              {puedeEditarPrecioDestajo ? (
+                          {/* Precio Destajo Unitario (editable para Admin/Administración, solo lectura para Admin de Taller) */}
+                          <div className="mt-1.5 flex flex-col items-center gap-0.5">
+                            {puedeEditarPrecioDestajo ? (
+                              <>
                                 <div className="inline-flex items-center border border-amber-500/70 rounded bg-gray-800 px-1.5 py-0.5">
                                   <span className="text-amber-400 font-bold text-[11px] mr-1">$</span>
                                   <input
@@ -2317,59 +2326,45 @@ export default function DestajosTaller({
                                     title="Captura el precio acordado de destajo. Si queda vacío, se usa el costo de referencia de materiales."
                                   />
                                 </div>
-                              ) : (
-                                <span className="text-amber-300 font-black text-[11px]">
-                                  ${(tieneManual ? el.precioDestajoManual! : calculado).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                <span className="text-[9px] text-gray-400 font-normal">
+                                  Ref. mat: ${calculado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </span>
-                              )}
-                              <span className="text-[9px] text-gray-400 font-normal">
-                                Ref. mat: ${calculado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </span>
-                            </div>
-                          )}
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-amber-300 font-black text-[11px] bg-gray-800 border border-amber-500/40 px-2 py-0.5 rounded">
+                                  ${(tieneManual ? el.precioDestajoManual! : calculado).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / pz
+                                </span>
+                                <span className="text-[9px] text-gray-400 font-normal">
+                                  {tieneManual ? 'Precio autorizado' : 'Ref. base'}
+                                </span>
+                              </>
+                            )}
+                          </div>
                         </th>
                       );
                     })}
 
-                    {puedeVerDestajos ? (
-                      <>
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-right font-bold text-amber-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
-                        >
-                          <div>Proyectado ($)</div>
-                          <div className="text-[9px] font-normal text-amber-200/70">Prep. financiera</div>
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-right font-bold text-emerald-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
-                        >
-                          <div>A Pagar Real ($)</div>
-                          <div className="text-[9px] font-normal text-emerald-200/70">Liquidación viernes</div>
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-center font-bold bg-gray-900 min-w-[120px] align-middle"
-                        >
-                          Pago
-                        </th>
-                      </>
-                    ) : (
-                      <>
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-center font-bold text-amber-300 bg-gray-800 border-r border-gray-700 min-w-[90px] align-middle"
-                        >
-                          Total Proy.
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="p-2.5 text-center font-bold text-emerald-300 bg-gray-800 min-w-[90px] align-middle"
-                        >
-                          Total Real
-                        </th>
-                      </>
-                    )}
+                    <th
+                      rowSpan={2}
+                      className="p-2.5 text-right font-bold text-amber-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
+                    >
+                      <div>Proyectado ($)</div>
+                      <div className="text-[9px] font-normal text-amber-200/70">Prep. financiera</div>
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="p-2.5 text-right font-bold text-emerald-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
+                    >
+                      <div>A Pagar Real ($)</div>
+                      <div className="text-[9px] font-normal text-emerald-200/70">Liquidación viernes</div>
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="p-2.5 text-center font-bold bg-gray-900 min-w-[120px] align-middle"
+                    >
+                      {puedeMarcarPagoDestajo ? 'Pago' : 'Estatus'}
+                    </th>
                   </tr>
 
                   {/* Fila 2 de encabezado: Sub-columnas Proy. | Real debajo de cada modelo */}
@@ -2397,7 +2392,7 @@ export default function DestajosTaller({
                   ) : semanasVisibles.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={1 + elementosObra.length * 2 + (puedeVerDestajos ? 3 : 2)}
+                        colSpan={1 + elementosObra.length * 2 + 3}
                         className="p-8 text-center text-gray-400 dark:text-gray-500 italic"
                       >
                         No hay semanas con movimientos capturados en {anioDestajo}. Cambia el filtro a "Todas" para capturar.
@@ -2407,7 +2402,7 @@ export default function DestajosTaller({
                     semanasVisibles.map((sem) => {
                       const guardada = mapaSemanasGuardadas.get(sem.clave);
                       const esPagada = !!guardada?.pagada;
-                      const bloqueada = esPagada && !puedeVerDestajos;
+                      const bloqueada = esPagada && !puedeMarcarPagoDestajo;
 
                       let totalPzasProy = 0;
                       let totalPzasReal = 0;
@@ -2420,11 +2415,9 @@ export default function DestajosTaller({
                         const r = celda?.real || 0;
                         totalPzasProy += p;
                         totalPzasReal += r;
-                        if (puedeVerDestajos) {
-                          const { aplicado } = calcularCostoDestajoUnitario(el);
-                          montoProyectadoSem += p * aplicado;
-                          montoRealSem += r * aplicado;
-                        }
+                        const { aplicado } = calcularCostoDestajoUnitario(el);
+                        montoProyectadoSem += p * aplicado;
+                        montoRealSem += r * aplicado;
                       });
 
                       const tieneActividad = totalPzasProy > 0 || totalPzasReal > 0 || esPagada;
@@ -2522,45 +2515,46 @@ export default function DestajosTaller({
                             );
                           })}
 
-                          {/* Columnas derechas: Montos ($) + Marcar Pagada (Admin/Administración) o Solo Pzas (Taller) */}
-                          {puedeVerDestajos ? (
-                            <>
-                              <td className="p-2.5 text-right font-bold text-amber-800 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20 border-r border-gray-200 dark:border-gray-800">
-                                ${montoProyectadoSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </td>
-                              <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20 border-r border-gray-200 dark:border-gray-800">
-                                ${montoRealSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </td>
-                              <td className="p-2 text-center">
-                                <button
-                                  type="button"
-                                  disabled={guardando || (!esPagada && totalPzasReal <= 0)}
-                                  onClick={() => toggleSemanaPagada(sem.clave, sem.anio, sem.semana)}
-                                  className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-colors cursor-pointer disabled:opacity-40 ${
-                                    esPagada
-                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
-                                      : 'bg-gray-200 dark:bg-gray-800 hover:bg-emerald-600 hover:text-white text-gray-800 dark:text-gray-200'
-                                  }`}
-                                  title={
-                                    esPagada
-                                      ? 'Haz clic para quitar marca de pagada'
-                                      : 'Marcar esta semana como liquidada/pagada'
-                                  }
-                                >
-                                  {esPagada ? '✓ Pagada' : '💰 Pagar'}
-                                </button>
-                              </td>
-                            </>
-                          ) : (
-                            <>
-                              <td className="p-2.5 text-center font-bold text-amber-800 dark:text-amber-300 border-r border-gray-200 dark:border-gray-800">
-                                {totalPzasProy} pz
-                              </td>
-                              <td className="p-2.5 text-center font-black text-emerald-700 dark:text-emerald-300">
-                                {totalPzasReal} pz
-                              </td>
-                            </>
-                          )}
+                          {/* Columnas derechas: Montos ($) + Marcar Pagada (Admin/Administración) o Estatus solo lectura (Admin de Taller) */}
+                          <td className="p-2.5 text-right font-bold text-amber-800 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20 border-r border-gray-200 dark:border-gray-800">
+                            ${montoProyectadoSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20 border-r border-gray-200 dark:border-gray-800">
+                            ${montoRealSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-2 text-center">
+                            {puedeMarcarPagoDestajo ? (
+                              <button
+                                type="button"
+                                disabled={guardando || (!esPagada && totalPzasReal <= 0)}
+                                onClick={() => toggleSemanaPagada(sem.clave, sem.anio, sem.semana)}
+                                className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-colors cursor-pointer disabled:opacity-40 ${
+                                  esPagada
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                                    : 'bg-gray-200 dark:bg-gray-800 hover:bg-emerald-600 hover:text-white text-gray-800 dark:text-gray-200'
+                                }`}
+                                title={
+                                  esPagada
+                                    ? 'Haz clic para quitar marca de pagada'
+                                    : 'Marcar esta semana como liquidada/pagada'
+                                }
+                              >
+                                {esPagada ? '✓ Pagada' : '💰 Pagar'}
+                              </button>
+                            ) : (
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                                  esPagada
+                                    ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
+                                    : totalPzasReal > 0
+                                      ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                                      : 'text-gray-400'
+                                }`}
+                              >
+                                {esPagada ? '✓ Pagada' : totalPzasReal > 0 ? 'Pendiente' : '—'}
+                              </span>
+                            )}
+                          </td>
                         </tr>
                       );
                     })
@@ -2569,44 +2563,43 @@ export default function DestajosTaller({
               </table>
             </div>
 
-            {/* RESUMEN FINANCIERO DE DESTAJOS (SOLO ADMIN Y ADMINISTRACIÓN) */}
-            {puedeVerDestajos && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-xl text-center border border-gray-200 dark:border-gray-700">
-                  <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mb-1">
-                    Destajo Total Contratado
-                  </p>
-                  <p className="text-xl font-black text-gray-900 dark:text-white">
-                    ${granTotalContratado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </p>
-                </div>
-                <div className="bg-amber-50 dark:bg-amber-950/40 p-4 rounded-xl text-center border border-amber-200 dark:border-amber-800">
-                  <p className="text-xs text-amber-800 dark:text-amber-300 font-bold mb-1">
-                    Proyectado Acumulado
-                  </p>
-                  <p className="text-xl font-black text-amber-700 dark:text-amber-300">
-                    ${granTotalProyectadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </p>
-                </div>
-                <div className="bg-emerald-50 dark:bg-emerald-950/40 p-4 rounded-xl text-center border border-emerald-200 dark:border-emerald-800">
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-bold mb-1">
-                    Real Pagado (Semanas Pagadas)
-                  </p>
-                  <p className="text-xl font-black text-emerald-700 dark:text-emerald-300">
-                    ${granTotalPagadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </p>
-                </div>
-                <div className="bg-blue-50 dark:bg-blue-950/40 p-4 rounded-xl text-center border border-blue-200 dark:border-blue-800">
-                  <p className="text-xs text-blue-700 dark:text-blue-300 font-bold mb-1">
-                    Real Pendiente de Pago
-                  </p>
-                  <p className="text-xl font-black text-blue-700 dark:text-blue-300">
-                    ${Math.max(0, granTotalRealDinero - granTotalPagadoDinero).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </p>
-                </div>
+            {/* RESUMEN FINANCIERO DE DESTAJOS */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-xl text-center border border-gray-200 dark:border-gray-700">
+                <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mb-1">
+                  Destajo Total Contratado
+                </p>
+                <p className="text-xl font-black text-gray-900 dark:text-white">
+                  ${granTotalContratado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </p>
               </div>
-            )}
+              <div className="bg-amber-50 dark:bg-amber-950/40 p-4 rounded-xl text-center border border-amber-200 dark:border-amber-800">
+                <p className="text-xs text-amber-800 dark:text-amber-300 font-bold mb-1">
+                  Proyectado Acumulado
+                </p>
+                <p className="text-xl font-black text-amber-700 dark:text-amber-300">
+                  ${granTotalProyectadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </p>
+              </div>
+              <div className="bg-emerald-50 dark:bg-emerald-950/40 p-4 rounded-xl text-center border border-emerald-200 dark:border-emerald-800">
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 font-bold mb-1">
+                  Real Pagado (Semanas Pagadas)
+                </p>
+                <p className="text-xl font-black text-emerald-700 dark:text-emerald-300">
+                  ${granTotalPagadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </p>
+              </div>
+              <div className="bg-blue-50 dark:bg-blue-950/40 p-4 rounded-xl text-center border border-blue-200 dark:border-blue-800">
+                <p className="text-xs text-blue-700 dark:text-blue-300 font-bold mb-1">
+                  Real Pendiente de Pago
+                </p>
+                <p className="text-xl font-black text-blue-700 dark:text-blue-300">
+                  ${Math.max(0, granTotalRealDinero - granTotalPagadoDinero).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </p>
+              </div>
+            </div>
           </div>
+          )}
         </>
       )}
 

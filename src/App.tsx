@@ -527,10 +527,18 @@ export default function App() {
               {activeView === 'fabricacion' && (
                 <DestajosTaller
                   esAdmin={perfilUsuario.rol === 'Administrador'}
+                  puedeVerMaterialesConPrecio={
+                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
+                  }
+                  puedeVerSeccionDestajos={
+                    perfilUsuario.rol === 'Administrador' ||
+                    perfilUsuario.rol === 'Administración' ||
+                    perfilUsuario.rol === 'Administrador de Taller'
+                  }
                   puedeEditarPrecioDestajo={
                     perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
                   }
-                  puedeVerDestajos={
+                  puedeMarcarPagoDestajo={
                     perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
                   }
                 />

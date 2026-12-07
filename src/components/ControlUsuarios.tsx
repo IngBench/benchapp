@@ -108,6 +108,19 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     reportes: true,
                     usuarios: false,
                 };
+            case 'Administrador de Taller':
+                return {
+                    obras: false,
+                    presupuestos: false,
+                    facturacion: false,
+                    almacen: true,
+                    fabricacion: true,
+                    catalogo: true,
+                    materiales: false,
+                    maquinaria: false,
+                    reportes: false,
+                    usuarios: false,
+                };
             case 'Taller':
                 return {
                     obras: false,
@@ -362,6 +375,8 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                 return 'bg-blue-100 text-blue-800 border-blue-200';
             case 'Administración':
                 return 'bg-indigo-100 text-indigo-800 border-indigo-200';
+            case 'Administrador de Taller':
+                return 'bg-orange-100 text-orange-800 border-orange-200';
             case 'Taller':
                 return 'bg-amber-100 text-amber-800 border-amber-200';
             default:
@@ -467,6 +482,8 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                         >
                             <option value="Todos">Todos los roles</option>
                             <option value="Administrador">Administrador</option>
+                            <option value="Administración">Administración</option>
+                            <option value="Administrador de Taller">Administrador de Taller</option>
                             <option value="Cotizador">Cotizador</option>
                             <option value="Residente">Residente</option>
                             <option value="Taller">Taller</option>
@@ -792,9 +809,10 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                     >
                                         <option value="Administrador">Administrador (Todos los módulos)</option>
                                         <option value="Administración">Administración (Pagos, Destajos y Reportes)</option>
+                                        <option value="Administrador de Taller">Administrador de Taller (Avance Físico y Destajos)</option>
                                         <option value="Cotizador">Cotizador (Presupuestos, Catálogos)</option>
                                         <option value="Residente">Residente (Obras, Almacén)</option>
-                                        <option value="Taller">Taller (Destajos, Inventario)</option>
+                                        <option value="Taller">Taller (Solo Avance Físico, Inventario)</option>
                                         <option value="Personalizado">Personalizado (Selección libre)</option>
                                     </select>
                                 </div>
@@ -955,9 +973,10 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                     >
                                         <option value="Administrador">Administrador (Todos los módulos)</option>
                                         <option value="Administración">Administración (Pagos, Destajos y Reportes)</option>
+                                        <option value="Administrador de Taller">Administrador de Taller (Avance Físico y Destajos)</option>
                                         <option value="Cotizador">Cotizador (Presupuestos, Catálogos)</option>
                                         <option value="Residente">Residente (Obras, Almacén)</option>
-                                        <option value="Taller">Taller (Destajos, Inventario)</option>
+                                        <option value="Taller">Taller (Solo Avance Físico, Inventario)</option>
                                         <option value="Personalizado">Personalizado</option>
                                     </select>
                                 </div>

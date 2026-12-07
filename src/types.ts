@@ -185,6 +185,7 @@ export interface PermisosUsuario {
 export type RolUsuario =
     | 'Administrador'
     | 'Administración'
+    | 'Administrador de Taller'
     | 'Cotizador'
     | 'Residente'
     | 'Taller'
