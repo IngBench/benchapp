@@ -12,7 +12,7 @@ import { auth, db } from './firebase';
 import Login from './components/Login';
 import { ErpDataProvider } from './context/ErpDataContext';
 import { getErrorCode } from './utils/errors';
-import { type UsuarioERP, type ModuloApp } from './types';
+import { resolverSubmoduloTaller, type UsuarioERP, type ModuloApp } from './types';
 
 // Code Splitting: carga bajo demanda de cada módulo del ERP
 const Obras = lazy(() => import('./components/Obras'));
@@ -527,14 +527,9 @@ export default function App() {
               {activeView === 'fabricacion' && (
                 <DestajosTaller
                   esAdmin={perfilUsuario.rol === 'Administrador'}
-                  puedeVerMaterialesConPrecio={
-                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
-                  }
-                  puedeVerSeccionDestajos={
-                    perfilUsuario.rol === 'Administrador' ||
-                    perfilUsuario.rol === 'Administración' ||
-                    perfilUsuario.rol === 'Administrador de Taller'
-                  }
+                  puedeVerAvanceFisico={resolverSubmoduloTaller(perfilUsuario, 'tallerAvance')}
+                  puedeVerMaterialesConPrecio={resolverSubmoduloTaller(perfilUsuario, 'tallerMateriales')}
+                  puedeVerSeccionDestajos={resolverSubmoduloTaller(perfilUsuario, 'tallerDestajos')}
                   puedeEditarPrecioDestajo={
                     perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
                   }

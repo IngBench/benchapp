@@ -169,17 +169,50 @@ export type ModuloApp =
     | 'reportes'
     | 'usuarios';
 
+export type SubmoduloTaller = 'tallerAvance' | 'tallerMateriales' | 'tallerDestajos';
+
 export interface PermisosUsuario {
     obras: boolean;
     presupuestos: boolean;
     facturacion?: boolean;
     almacen: boolean;
     fabricacion: boolean;
+    // Submódulos granulares de Taller y Destajos (fabricacion)
+    tallerAvance?: boolean;
+    tallerMateriales?: boolean;
+    tallerDestajos?: boolean;
     catalogo: boolean;
     materiales: boolean;
     maquinaria?: boolean;
     reportes?: boolean;
     usuarios: boolean;
+}
+
+export const SUBMODULOS_TALLER: {
+    id: SubmoduloTaller;
+    nombre: string;
+    nombreCorto: string;
+    icono: string;
+}[] = [
+    { id: 'tallerAvance', nombre: '1. Avance Físico, Pintura y Montaje', nombreCorto: 'Avance', icono: '🔧' },
+    { id: 'tallerMateriales', nombre: '2. Materiales Consolidados y Precios', nombreCorto: 'Mat.$', icono: '🔩' },
+    { id: 'tallerDestajos', nombre: '3. Liquidación de Destajos Semanal', nombreCorto: 'Destajos', icono: '💰' },
+];
+
+export function resolverSubmoduloTaller(
+    usuario: { rol: RolUsuario; permisos?: PermisosUsuario },
+    sub: SubmoduloTaller
+): boolean {
+    if (usuario.rol === 'Administrador') return true;
+    const valorExplicito = usuario.permisos?.[sub];
+    if (typeof valorExplicito === 'boolean') return valorExplicito;
+    // Compatibilidad hacia atrás para usuarios creados antes de los submódulos
+    if (sub === 'tallerAvance') return !!usuario.permisos?.fabricacion;
+    if (sub === 'tallerMateriales') return usuario.rol === 'Administración';
+    if (sub === 'tallerDestajos') {
+        return usuario.rol === 'Administración' || usuario.rol === 'Administrador de Taller';
+    }
+    return false;
 }
 
 export type RolUsuario =
@@ -221,6 +254,9 @@ export const PERMISOS_DEFAULT: PermisosUsuario = {
     facturacion: false,
     almacen: false,
     fabricacion: false,
+    tallerAvance: false,
+    tallerMateriales: false,
+    tallerDestajos: false,
     catalogo: false,
     materiales: false,
     maquinaria: false,
@@ -234,6 +270,9 @@ export const PERMISOS_ADMIN: PermisosUsuario = {
     facturacion: true,
     almacen: true,
     fabricacion: true,
+    tallerAvance: true,
+    tallerMateriales: true,
+    tallerDestajos: true,
     catalogo: true,
     materiales: true,
     maquinaria: true,

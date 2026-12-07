@@ -140,6 +140,7 @@ function obtenerUltimaFechaEtapa(movs: MovimientoProduccion[], etapa: EtapaProdu
 
 export interface DestajosTallerProps {
   esAdmin?: boolean;
+  puedeVerAvanceFisico?: boolean;
   puedeVerMaterialesConPrecio?: boolean;
   puedeVerSeccionDestajos?: boolean;
   puedeEditarPrecioDestajo?: boolean;
@@ -148,6 +149,7 @@ export interface DestajosTallerProps {
 
 export default function DestajosTaller({
   esAdmin = false,
+  puedeVerAvanceFisico = true,
   puedeVerMaterialesConPrecio = false,
   puedeVerSeccionDestajos = false,
   puedeEditarPrecioDestajo = false,
@@ -1381,9 +1383,16 @@ export default function DestajosTaller({
 
       {obraActiva && (
         <>
+          {!puedeVerAvanceFisico && !puedeVerMaterialesConPrecio && !puedeVerSeccionDestajos && (
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-6 text-center text-xs font-bold text-amber-800 dark:text-amber-200">
+              No tienes submódulos habilitados en Taller y Destajos. Solicita al administrador activar al menos una sección en Control de Usuarios.
+            </div>
+          )}
+
           {/* ==================================================================== */}
           {/* SECCIÓN 1: AVANCE FÍSICO, PINTURA Y MONTAJE (10 COLUMNAS EN ORDEN) */}
           {/* ==================================================================== */}
+          {puedeVerAvanceFisico && (
           <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
             <div className="flex flex-wrap justify-between items-center gap-2 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
               <div>
@@ -2085,6 +2094,7 @@ export default function DestajosTaller({
               </table>
             </div>
           </div>
+          )}
 
           {/* ==================================================================== */}
           {/* SECCIÓN 2: LISTA CONSOLIDADA DE MATERIALES Y PRECIOS BASE (ADMIN Y ADMINISTRACIÓN) */}

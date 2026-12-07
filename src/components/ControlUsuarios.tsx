@@ -5,10 +5,13 @@ import { db, auth, registrarNuevoUsuarioAuth } from '../firebase';
 import { getErrorCode, getErrorMessage } from '../utils/errors';
 import {
     LISTA_MODULOS,
+    SUBMODULOS_TALLER,
+    resolverSubmoduloTaller,
     PERMISOS_DEFAULT,
     PERMISOS_ADMIN,
     type UsuarioERP,
     type ModuloApp,
+    type SubmoduloTaller,
     type RolUsuario,
     type PermisosUsuario
 } from '../types';
@@ -76,6 +79,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     facturacion: true,
                     almacen: false,
                     fabricacion: true,
+                    tallerAvance: true,
+                    tallerMateriales: true,
+                    tallerDestajos: true,
                     catalogo: false,
                     materiales: false,
                     maquinaria: false,
@@ -89,6 +95,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     facturacion: false,
                     almacen: false,
                     fabricacion: false,
+                    tallerAvance: false,
+                    tallerMateriales: false,
+                    tallerDestajos: false,
                     catalogo: true,
                     materiales: true,
                     maquinaria: false,
@@ -102,6 +111,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     facturacion: false,
                     almacen: true,
                     fabricacion: false,
+                    tallerAvance: false,
+                    tallerMateriales: false,
+                    tallerDestajos: false,
                     catalogo: false,
                     materiales: false,
                     maquinaria: true,
@@ -115,6 +127,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     facturacion: false,
                     almacen: true,
                     fabricacion: true,
+                    tallerAvance: true,
+                    tallerMateriales: false,
+                    tallerDestajos: true,
                     catalogo: true,
                     materiales: false,
                     maquinaria: false,
@@ -128,6 +143,9 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                     facturacion: false,
                     almacen: true,
                     fabricacion: true,
+                    tallerAvance: true,
+                    tallerMateriales: false,
+                    tallerDestajos: false,
                     catalogo: true,
                     materiales: false,
                     maquinaria: false,
@@ -167,12 +185,38 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
         const nuevoValor = !valorActual;
 
         try {
-            await updateDoc(doc(db, 'usuarios', usuario.id), {
-                [`permisos.${modulo}`]: nuevoValor
-            });
+            const payload: Record<string, boolean> = {
+                [`permisos.${modulo}`]: nuevoValor,
+            };
+            // Si se activa Taller y Destajos y no tenía submódulos configurados, habilitar Avance por defecto
+            if (modulo === 'fabricacion' && nuevoValor) {
+                const tieneAlguno =
+                    usuario.permisos?.tallerAvance === true ||
+                    usuario.permisos?.tallerMateriales === true ||
+                    usuario.permisos?.tallerDestajos === true;
+                if (!tieneAlguno && usuario.permisos?.tallerAvance === undefined) {
+                    payload['permisos.tallerAvance'] = true;
+                }
+            }
+            await updateDoc(doc(db, 'usuarios', usuario.id), payload);
         } catch (error) {
             console.error('Error al actualizar permiso:', error);
             alert('No se pudo guardar el cambio en la nube.');
+        }
+    };
+
+    // TOGGLE DIRECTO DE SUBMÓDULO DE TALLER EN LA TABLA DE ACCESOS
+    const toggleSubmoduloTallerDirecto = async (usuario: UsuarioERP, sub: SubmoduloTaller) => {
+        if (usuario.rol === 'Administrador') return;
+        const valorActual = resolverSubmoduloTaller(usuario, sub);
+        const nuevoValor = !valorActual;
+        try {
+            await updateDoc(doc(db, 'usuarios', usuario.id), {
+                [`permisos.${sub}`]: nuevoValor,
+            });
+        } catch (error) {
+            console.error('Error al actualizar submódulo de Taller:', error);
+            alert('No se pudo actualizar el submódulo en Firebase.');
         }
     };
 
@@ -656,6 +700,34 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                                                 }`}
                                                             />
                                                         </button>
+                                                        {mod.id === 'fabricacion' && tieneAcceso && (
+                                                            <div className="mt-1.5 flex flex-wrap justify-center gap-1">
+                                                                {SUBMODULOS_TALLER.map(sub => {
+                                                                    const activoSub = resolverSubmoduloTaller(u, sub.id);
+                                                                    const esAdminFila = u.rol === 'Administrador';
+                                                                    return (
+                                                                        <button
+                                                                            key={sub.id}
+                                                                            type="button"
+                                                                            disabled={esAdminFila}
+                                                                            onClick={() => toggleSubmoduloTallerDirecto(u, sub.id)}
+                                                                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors ${
+                                                                                activoSub
+                                                                                    ? 'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200'
+                                                                                    : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'
+                                                                            } ${esAdminFila ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
+                                                                            title={
+                                                                                esAdminFila
+                                                                                    ? 'El Administrador siempre tiene acceso a todos los submódulos'
+                                                                                    : `${activoSub ? 'Quitar' : 'Permitir'} ${sub.nombre}`
+                                                                            }
+                                                                        >
+                                                                            {sub.icono} {sub.nombreCorto}
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                 );
                                             })}
@@ -889,6 +961,42 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                         );
                                     })}
                                 </div>
+
+                                {nuevosPermisos.fabricacion && (
+                                    <div className="mt-3 p-3 rounded-lg bg-indigo-50/70 border border-indigo-200">
+                                        <span className="block text-[11px] font-black text-indigo-900 mb-2">
+                                            👨‍🏭 Submódulos de Taller y Destajos:
+                                        </span>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            {SUBMODULOS_TALLER.map(sub => {
+                                                const marcadoSub = !!nuevosPermisos[sub.id];
+                                                return (
+                                                    <label
+                                                        key={sub.id}
+                                                        className={`flex items-center gap-2 p-2 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                                                            marcadoSub
+                                                                ? 'bg-white border-indigo-400 text-indigo-900 font-bold shadow-sm'
+                                                                : 'bg-white/60 border-indigo-100 text-gray-500 hover:bg-white'
+                                                        }`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={marcadoSub}
+                                                            onChange={e =>
+                                                                setNuevosPermisos({
+                                                                    ...nuevosPermisos,
+                                                                    [sub.id]: e.target.checked,
+                                                                })
+                                                            }
+                                                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                                                        />
+                                                        <span className="truncate">{sub.icono} {sub.nombre}</span>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             <div className="flex justify-end gap-2 pt-3 border-t">
@@ -1066,6 +1174,47 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                         );
                                     })}
                                 </div>
+
+                                {usuarioEditando.permisos?.fabricacion && (
+                                    <div className="mt-3 p-3 rounded-lg bg-indigo-50/70 border border-indigo-200">
+                                        <span className="block text-[11px] font-black text-indigo-900 mb-2">
+                                            👨‍🏭 Submódulos de Taller y Destajos:
+                                        </span>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            {SUBMODULOS_TALLER.map(sub => {
+                                                const marcadoSub = resolverSubmoduloTaller(usuarioEditando, sub.id);
+                                                const bloqueadoSub = usuarioEditando.rol === 'Administrador';
+                                                return (
+                                                    <label
+                                                        key={sub.id}
+                                                        className={`flex items-center gap-2 p-2 rounded-lg border text-[11px] transition-colors ${
+                                                            marcadoSub
+                                                                ? 'bg-white border-indigo-400 text-indigo-900 font-bold shadow-sm'
+                                                                : 'bg-white/60 border-indigo-100 text-gray-500 hover:bg-white'
+                                                        } ${bloqueadoSub ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={marcadoSub}
+                                                            disabled={bloqueadoSub}
+                                                            onChange={e =>
+                                                                setUsuarioEditando({
+                                                                    ...usuarioEditando,
+                                                                    permisos: {
+                                                                        ...usuarioEditando.permisos,
+                                                                        [sub.id]: e.target.checked,
+                                                                    },
+                                                                })
+                                                            }
+                                                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                                                        />
+                                                        <span className="truncate">{sub.icono} {sub.nombre}</span>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             <div className="flex justify-between items-center pt-3 border-t">
