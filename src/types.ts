@@ -49,6 +49,10 @@ export interface ElementoObra {
     id: string;
     modeloId: string;
     cantidad: number;
+    // Referencia y etiquetas cuando el concepto proviene del Catálogo Autorizado (con o sin modelo vinculado)
+    partidaContratoId?: string;
+    codigo?: string;
+    descripcion?: string;
     // Campos existentes de control de taller y nómina
     cantFabricacion?: number;
     cantTerminados?: number;
@@ -64,6 +68,8 @@ export interface ElementoObra {
     fechaRecogidoPintura?: string;
     fechaInstalacion?: string;
     movimientos?: MovimientoProduccion[];
+    // Receta de materiales específica para fabricación en esta obra (copia independiente del catálogo)
+    recetaFabricacion?: MaterialRequerido[];
 }
 
 export interface PrecioFactura {
@@ -77,6 +83,20 @@ export interface CompraMaterial {
     factura: string;
     cantidadTramos: number;
     fecha: string;
+}
+
+export interface CeldaDestajoSemanal {
+    proyectado?: number;
+    real?: number;
+}
+
+export interface SemanaDestajoObra {
+    clave: string; // Ej. "2026-S1"
+    anio: number;
+    semana: number;
+    celdas: Record<string, CeldaDestajoSemanal>;
+    pagada?: boolean;
+    fechaPago?: string;
 }
 
 export interface Obra {
@@ -95,6 +115,7 @@ export interface Obra {
     preciosFactura: PrecioFactura[];
     compras: CompraMaterial[];
     catalogoAutorizado?: PartidaContratoObra[];
+    destajosSemanales?: SemanaDestajoObra[];
 }
 
 export interface PrecioMaterialPresupuesto {

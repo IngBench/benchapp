@@ -3,7 +3,80 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
 import { getErrorMessage } from '../utils/errors';
-import type { Obra, ElementoObra, EtapaProduccion, MovimientoProduccion } from '../types';
+import type {
+  Obra,
+  ElementoObra,
+  EtapaProduccion,
+  MovimientoProduccion,
+  MaterialRequerido,
+  PrecioFactura,
+  SemanaDestajoObra,
+} from '../types';
+
+const MESES_ES = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+interface SemanaCalendario {
+  clave: string;
+  anio: number;
+  semana: number;
+  titulo: string;
+  rangoTexto: string;
+  trimestre: 1 | 2 | 3 | 4;
+}
+
+function generarSemanasDelAnio(anio: number): SemanaCalendario[] {
+  const semanas: SemanaCalendario[] = [];
+  const finAnio = new Date(anio, 11, 31);
+  let cursor = new Date(anio, 0, 1);
+  let numSemana = 1;
+
+  while (cursor <= finAnio && numSemana <= 53) {
+    const inicio = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate());
+    const diaSemana = inicio.getDay(); // 0 = domingo, 1 = lunes ... 6 = sábado
+    const diasHastaDomingo = diaSemana === 0 ? 0 : 7 - diaSemana;
+    let fin = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() + diasHastaDomingo);
+    if (fin > finAnio) fin = new Date(finAnio.getTime());
+
+    const d1 = inicio.getDate();
+    const m1 = inicio.getMonth();
+    const d2 = fin.getDate();
+    const m2 = fin.getMonth();
+
+    const rangoTexto =
+      m1 === m2
+        ? `del ${d1} al ${d2} de ${MESES_ES[m1]}`
+        : `del ${d1} de ${MESES_ES[m1]} al ${d2} de ${MESES_ES[m2]}`;
+
+    const trimestre = (Math.floor(m1 / 3) + 1) as 1 | 2 | 3 | 4;
+
+    semanas.push({
+      clave: `${anio}-S${numSemana}`,
+      anio,
+      semana: numSemana,
+      titulo: `Semana ${numSemana} ${anio}`,
+      rangoTexto,
+      trimestre,
+    });
+
+    cursor = new Date(fin.getFullYear(), fin.getMonth(), fin.getDate() + 1);
+    numSemana++;
+  }
+
+  return semanas;
+}
 
 const ETIQUETA_ETAPA: Record<EtapaProduccion, string> = {
   en_fabricacion: 'Inicio Fabricación',
@@ -22,12 +95,12 @@ interface ModalMovimientoState {
   fecha: string;
 }
 
-interface ModalPagoState {
+interface ModalEditarElementoState {
   elementoId: string;
-  modeloNombre: string;
-  maxPorCobrar: number;
-  cantidadPagar: string;
-  costoUnitario: number;
+  codigo: string;
+  descripcion: string;
+  cantidad: string;
+  minCantidad: number;
 }
 
 function getHoyISO(): string {
@@ -71,11 +144,21 @@ export default function DestajosTaller({
   const [guardando, setGuardando] = useState(false);
 
   const [expandedHistorialId, setExpandedHistorialId] = useState<string | null>(null);
+  const [expandedMaterialesId, setExpandedMaterialesId] = useState<string | null>(null);
+  const [recetaBorrador, setRecetaBorrador] = useState<MaterialRequerido[]>([]);
+  const [nuevoMatId, setNuevoMatId] = useState<string>('');
+  const [nuevoMatMetros, setNuevoMatMetros] = useState<string>('');
   const [modalMovimiento, setModalMovimiento] = useState<ModalMovimientoState | null>(null);
-  const [modalPago, setModalPago] = useState<ModalPagoState | null>(null);
+  const [modalEditarElemento, setModalEditarElemento] = useState<ModalEditarElementoState | null>(null);
+
+  // Control de matriz semanal de destajos (52 semanas)
+  const [anioDestajo, setAnioDestajo] = useState<number>(2026);
+  const [filtroSemanas, setFiltroSemanas] = useState<'todas' | 'con_movimiento' | 'q1' | 'q2' | 'q3' | 'q4'>('todas');
 
   const debouncePrecioRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const debounceCantidadAdminRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const debouncePrecioMatRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const debounceSemanalRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setObras(obrasCloud);
@@ -89,6 +172,8 @@ export default function DestajosTaller({
     return () => {
       if (debouncePrecioRef.current) clearTimeout(debouncePrecioRef.current);
       if (debounceCantidadAdminRef.current) clearTimeout(debounceCantidadAdminRef.current);
+      if (debouncePrecioMatRef.current) clearTimeout(debouncePrecioMatRef.current);
+      if (debounceSemanalRef.current) clearTimeout(debounceSemanalRef.current);
     };
   }, []);
 
@@ -148,10 +233,9 @@ export default function DestajosTaller({
 
     if (maxCantidad <= 0) return;
 
-    const mod = modelos.find((m) => m.id === el.modeloId);
     setModalMovimiento({
       elementoId: el.id,
-      modeloNombre: mod?.nombre || 'Modelo',
+      modeloNombre: obtenerNombreElemento(el),
       etapa,
       maxCantidad,
       cantidad: String(maxCantidad),
@@ -455,46 +539,473 @@ export default function DestajosTaller({
     }, 500);
   };
 
-  // Confirmar pago/liquidación de destajos (estrictamente limitado a piezas instaladas)
-  const confirmarPagoDestajo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!puedeVerDestajos || !obraActiva || !modalPago || guardando) return;
+  // Actualizar Proyección (lunes) o Real (viernes) en la matriz semanal
+  const actualizarCeldaSemanal = (
+    claveSemana: string,
+    anio: number,
+    semana: number,
+    elementoId: string,
+    campo: 'proyectado' | 'real',
+    valorStr: string
+  ) => {
+    if (!obraActiva) return;
+    const existentes = obraActiva.destajosSemanales || [];
+    const semActual = existentes.find((s) => s.clave === claveSemana);
 
-    const cantPagar = Math.floor(Number(modalPago.cantidadPagar));
-    if (!Number.isFinite(cantPagar) || cantPagar <= 0) {
-      setErrorRed('Ingresa una cantidad válida mayor a 0.');
+    // Si la semana ya está marcada como pagada, Taller no puede modificarla
+    if (semActual?.pagada && !puedeVerDestajos) {
+      setErrorRed('Esta semana ya fue liquidada/pagada y está bloqueada para edición.');
       return;
     }
 
-    const elActual = obraActiva.elementos.find((item) => item.id === modalPago.elementoId);
-    if (!elActual) return;
+    const limpio = valorStr.trim();
+    let num = limpio === '' ? 0 : Math.max(0, Math.floor(Number(limpio)));
+    if (Number.isNaN(num)) return;
 
-    const instaladas = elActual.cantInstalados || 0;
-    const yaPagadas = elActual.cantPagados || 0;
-    const porCobrar = Math.max(0, instaladas - yaPagadas);
+    // Validar que el acumulado REAL de todas las semanas no exceda la meta contratada del modelo
+    if (campo === 'real') {
+      const el = obraActiva.elementos.find((e) => e.id === elementoId);
+      if (el) {
+        let realOtrasSemanas = 0;
+        existentes.forEach((s) => {
+          if (s.clave !== claveSemana) {
+            realOtrasSemanas += s.celdas?.[elementoId]?.real || 0;
+          }
+        });
+        const maxPermitido = Math.max(0, (el.cantidad || 0) - realOtrasSemanas);
+        if (num > maxPermitido) {
+          num = maxPermitido;
+          setErrorRed(
+            `El total real acumulado de "${obtenerNombreElemento(el)}" no puede superar las ${el.cantidad} piezas contratadas (máximo disponible para esta semana: ${maxPermitido}).`
+          );
+        } else {
+          setErrorRed(null);
+        }
+      }
+    }
 
-    if (cantPagar > porCobrar) {
-      setErrorRed(`No puedes pagar ${cantPagar} pzas; solo hay ${porCobrar} pza(s) instaladas pendientes de pago.`);
+    const celdasActuales = { ...(semActual?.celdas || {}) };
+    const celdaPrev = { ...(celdasActuales[elementoId] || {}) };
+    if (num > 0) {
+      celdaPrev[campo] = num;
+    } else {
+      delete celdaPrev[campo];
+    }
+
+    if ((celdaPrev.proyectado || 0) > 0 || (celdaPrev.real || 0) > 0) {
+      celdasActuales[elementoId] = celdaPrev;
+    } else {
+      delete celdasActuales[elementoId];
+    }
+
+    const tieneDatos = Object.keys(celdasActuales).length > 0 || !!semActual?.pagada;
+    let semanasActualizadas: SemanaDestajoObra[];
+    if (tieneDatos) {
+      const nuevaSem: SemanaDestajoObra = {
+        clave: claveSemana,
+        anio,
+        semana,
+        celdas: celdasActuales,
+        ...(semActual?.pagada ? { pagada: true, fechaPago: semActual.fechaPago } : {}),
+      };
+      semanasActualizadas = semActual
+        ? existentes.map((s) => (s.clave === claveSemana ? nuevaSem : s))
+        : [...existentes, nuevaSem];
+    } else {
+      semanasActualizadas = existentes.filter((s) => s.clave !== claveSemana);
+    }
+
+    setObras((prev) =>
+      prev.map((o) => (o.id === obraActiva.id ? { ...o, destajosSemanales: semanasActualizadas } : o))
+    );
+
+    if (debounceSemanalRef.current) clearTimeout(debounceSemanalRef.current);
+    const obraIdTarget = obraActiva.id;
+    debounceSemanalRef.current = setTimeout(async () => {
+      try {
+        await updateDoc(doc(db, 'obras', obraIdTarget), {
+          destajosSemanales: semanasActualizadas,
+        });
+      } catch (err: unknown) {
+        console.error('Error al guardar programación semanal de destajos:', err);
+        setErrorRed(getErrorMessage(err, 'No se pudo guardar la programación semanal en Firestore.'));
+      }
+    }, 500);
+  };
+
+  // Marcar / desmarcar una semana como Pagada (solo Admin y Administración)
+  const toggleSemanaPagada = async (claveSemana: string, anio: number, semana: number) => {
+    if (!puedeVerDestajos || !obraActiva || guardando) return;
+    const existentes = obraActiva.destajosSemanales || [];
+    const semActual = existentes.find((s) => s.clave === claveSemana);
+    const nuevoEstado = !semActual?.pagada;
+
+    const celdas = semActual?.celdas || {};
+    let semanasActualizadas: SemanaDestajoObra[];
+    if (nuevoEstado || Object.keys(celdas).length > 0) {
+      const actualizada: SemanaDestajoObra = {
+        clave: claveSemana,
+        anio,
+        semana,
+        celdas,
+        pagada: nuevoEstado,
+        ...(nuevoEstado ? { fechaPago: getHoyISO() } : {}),
+      };
+      semanasActualizadas = semActual
+        ? existentes.map((s) => (s.clave === claveSemana ? actualizada : s))
+        : [...existentes, actualizada];
+    } else {
+      semanasActualizadas = existentes.filter((s) => s.clave !== claveSemana);
+    }
+
+    setObras((prev) =>
+      prev.map((o) => (o.id === obraActiva.id ? { ...o, destajosSemanales: semanasActualizadas } : o))
+    );
+
+    setGuardando(true);
+    setErrorRed(null);
+    try {
+      await updateDoc(doc(db, 'obras', obraActiva.id), {
+        destajosSemanales: semanasActualizadas,
+      });
+      mostrarExito(
+        nuevoEstado
+          ? `Semana ${semana} ${anio} marcada como PAGADA.`
+          : `Semana ${semana} ${anio} reabierta como pendiente de pago.`
+      );
+    } catch (err: unknown) {
+      console.error('Error al actualizar estatus de pago semanal:', err);
+      setErrorRed(getErrorMessage(err, 'No se pudo actualizar el estatus de pago de la semana.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  // Nombre legible del elemento (código + descripción del Catálogo Autorizado o nombre del Modelo)
+  const obtenerNombreElemento = (el: ElementoObra): string => {
+    const mod = el.modeloId ? modelos.find((m) => m.id === el.modeloId) : undefined;
+    const desc = el.descripcion?.trim();
+    const cod = el.codigo?.trim();
+    if (cod && desc) return `${cod} — ${desc}`;
+    if (desc) return desc;
+    if (cod && mod?.nombre) return `${cod} — ${mod.nombre}`;
+    return mod?.nombre || cod || 'Concepto sin nombre';
+  };
+
+  // Receta efectiva de fabricación para un elemento (usa la copia personalizada de esta obra o la del catálogo)
+  const obtenerRecetaEfectiva = (el: ElementoObra): MaterialRequerido[] => {
+    if (Array.isArray(el.recetaFabricacion)) {
+      return el.recetaFabricacion;
+    }
+    const mod = el.modeloId ? modelos.find((m) => m.id === el.modeloId) : undefined;
+    return mod?.receta || [];
+  };
+
+  // Detectar si el Catálogo Autorizado de Obras y Contratos tiene conceptos faltantes o con distinta cantidad
+  const hayModelosPorSincronizar = (() => {
+    if (!obraActiva?.catalogoAutorizado?.length) return false;
+    const partidasValidas = obraActiva.catalogoAutorizado.filter((p) => (Number(p.cantidad) || 0) > 0);
+    if (partidasValidas.length === 0) return false;
+    const elementos = obraActiva.elementos || [];
+    for (const p of partidasValidas) {
+      const match =
+        elementos.find((el) => el.partidaContratoId === p.id) ||
+        (p.modeloId ? elementos.find((el) => !el.partidaContratoId && el.modeloId === p.modeloId) : undefined);
+      if (!match || match.cantidad !== Number(p.cantidad)) return true;
+    }
+    return false;
+  })();
+
+  // Copiar / sincronizar TODOS los conceptos desde Obras y Contratos (catalogoAutorizado -> elementos[])
+  const sincronizarModelosDesdeObra = async () => {
+    if (!esAdmin || !obraActiva || guardando) return;
+    const partidasValidas = (obraActiva.catalogoAutorizado || []).filter(
+      (p) => (Number(p.cantidad) || 0) > 0
+    );
+
+    if (partidasValidas.length === 0) {
+      setErrorRed('Esta obra no tiene conceptos con cantidad mayor a 0 en su Catálogo Autorizado (Obras y Contratos).');
+      return;
+    }
+
+    const elementosResult: ElementoObra[] = [];
+    const usados = new Set<string>();
+    let agregados = 0;
+
+    partidasValidas.forEach((p, idx) => {
+      let match = (obraActiva.elementos || []).find(
+        (el) => !usados.has(el.id) && el.partidaContratoId === p.id
+      );
+      if (!match && p.modeloId) {
+        match = (obraActiva.elementos || []).find(
+          (el) => !usados.has(el.id) && !el.partidaContratoId && el.modeloId === p.modeloId
+        );
+      }
+
+      if (match) {
+        usados.add(match.id);
+        elementosResult.push({
+          ...match,
+          partidaContratoId: p.id,
+          modeloId: p.modeloId || match.modeloId || '',
+          codigo: p.codigo || '',
+          descripcion: p.descripcion || '',
+          cantidad: Number(p.cantidad) || 0,
+        });
+      } else {
+        const mod = p.modeloId ? modelos.find((m) => m.id === p.modeloId) : undefined;
+        elementosResult.push({
+          id: `el_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          partidaContratoId: p.id,
+          modeloId: p.modeloId || '',
+          codigo: p.codigo || '',
+          descripcion: p.descripcion || '',
+          cantidad: Number(p.cantidad) || 0,
+          cantFabricacion: 0,
+          cantTerminados: 0,
+          cantEnPintura: 0,
+          cantPorInstalar: 0,
+          cantInstalados: 0,
+          cantPagados: 0,
+          movimientos: [],
+          recetaFabricacion: mod?.receta ? mod.receta.map((r) => ({ ...r })) : [],
+        });
+        agregados++;
+      }
+    });
+
+    // Conservar elementos legados previos que no estén en el catálogo (p. ej. si ya tenían avances)
+    (obraActiva.elementos || []).forEach((el) => {
+      if (!usados.has(el.id)) {
+        elementosResult.push(el);
+      }
+    });
+
+    // Asegurar que todos los materiales de las recetas existan en preciosFactura
+    const preciosActualizados: PrecioFactura[] = [...(obraActiva.preciosFactura || [])];
+    const idsPrecios = new Set(preciosActualizados.map((p) => p.materialId));
+    elementosResult.forEach((el) => {
+      obtenerRecetaEfectiva(el).forEach((req) => {
+        if (!idsPrecios.has(req.materialId)) {
+          idsPrecios.add(req.materialId);
+          preciosActualizados.push({ materialId: req.materialId, costoRealPorMetro: 0 });
+        }
+      });
+    });
+
+    setGuardando(true);
+    setErrorRed(null);
+    try {
+      await updateDoc(doc(db, 'obras', obraActiva.id), {
+        elementos: elementosResult,
+        preciosFactura: preciosActualizados,
+      });
+      mostrarExito(
+        agregados > 0
+          ? `Se importaron ${agregados} concepto(s) nuevo(s) desde el Catálogo Autorizado de Obras y Contratos.`
+          : 'Conceptos y cantidades sincronizados con Obras y Contratos.'
+      );
+    } catch (err: unknown) {
+      console.error('Error al sincronizar conceptos desde Obras y Contratos:', err);
+      setErrorRed(getErrorMessage(err, 'No se pudieron sincronizar los conceptos desde Obras y Contratos.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  // Abrir modal para editar datos de un modelo/concepto en Taller (exclusivo Admin)
+  const abrirModalEditarElemento = (el: ElementoObra) => {
+    if (!esAdmin) return;
+    const { enFab, terminados, enPintura, porInstalar, instalados } = obtenerConteos(el);
+    const minEnProceso = enFab + terminados + enPintura + porInstalar + instalados;
+    const mod = el.modeloId ? modelos.find((m) => m.id === el.modeloId) : undefined;
+    setModalEditarElemento({
+      elementoId: el.id,
+      codigo: el.codigo || '',
+      descripcion: el.descripcion || mod?.nombre || '',
+      cantidad: String(el.cantidad || 1),
+      minCantidad: Math.max(1, minEnProceso, el.cantPagados || 0),
+    });
+  };
+
+  const confirmarEditarElemento = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!esAdmin || !obraActiva || !modalEditarElemento || guardando) return;
+    const nuevaCant = Math.floor(Number(modalEditarElemento.cantidad));
+    if (!Number.isFinite(nuevaCant) || nuevaCant < modalEditarElemento.minCantidad) {
+      setErrorRed(
+        `La cantidad meta debe ser al menos ${modalEditarElemento.minCantidad} (piezas ya en proceso o pagadas).`
+      );
+      return;
+    }
+    const nuevaDesc = modalEditarElemento.descripcion.trim();
+    const nuevoCod = modalEditarElemento.codigo.trim().toUpperCase();
+    if (!nuevaDesc && !nuevoCod) {
+      setErrorRed('Captura al menos un código o descripción para el modelo.');
       return;
     }
 
     const elementosActualizados = obraActiva.elementos.map((el) =>
-      el.id === elActual.id ? { ...el, cantPagados: yaPagadas + cantPagar } : el
+      el.id === modalEditarElemento.elementoId
+        ? { ...el, codigo: nuevoCod, descripcion: nuevaDesc, cantidad: nuevaCant }
+        : el
     );
 
-    setModalPago(null);
+    setModalEditarElemento(null);
     await guardarElementosEnNube(
       obraActiva.id,
       elementosActualizados,
-      `Pago registrado: ${cantPagar} pza(s) de "${modalPago.modeloNombre}" ($${(cantPagar * modalPago.costoUnitario).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
+      `Modelo "${nuevoCod ? `${nuevoCod} — ` : ''}${nuevaDesc}" actualizado (${nuevaCant} pz).`
     );
   };
 
-  // Calcular costo destajo unitario (manual si existe, de lo contrario receta * preciosFactura)
-  const calcularCostoDestajoUnitario = (el: ElementoObra) => {
+  // Eliminar un modelo/concepto de la obra en Taller (exclusivo Admin)
+  const eliminarElementoTaller = async (el: ElementoObra) => {
+    if (!esAdmin || !obraActiva || guardando) return;
+    const nombre = obtenerNombreElemento(el);
+    if (
+      !confirm(
+        `¿Seguro que deseas eliminar "${nombre}" de Taller y Destajos para esta obra? (Esta acción no afecta al Catálogo Autorizado en Obras y Contratos).`
+      )
+    ) {
+      return;
+    }
+    const elementosActualizados = obraActiva.elementos.filter((item) => item.id !== el.id);
+    if (expandedMaterialesId === el.id) {
+      setExpandedMaterialesId(null);
+      setRecetaBorrador([]);
+    }
+    if (expandedHistorialId === el.id) {
+      setExpandedHistorialId(null);
+    }
+    await guardarElementosEnNube(
+      obraActiva.id,
+      elementosActualizados,
+      `Modelo "${nombre}" eliminado de Taller y Destajos.`
+    );
+  };
+
+  // Abrir/cerrar panel de materiales de fabricación por modelo
+  const toggleMaterialesElemento = (el: ElementoObra) => {
+    if (expandedMaterialesId === el.id) {
+      setExpandedMaterialesId(null);
+      setRecetaBorrador([]);
+      setNuevoMatId('');
+      setNuevoMatMetros('');
+      return;
+    }
+    setExpandedMaterialesId(el.id);
+    setRecetaBorrador(obtenerRecetaEfectiva(el).map((r) => ({ ...r })));
+    setNuevoMatId('');
+    setNuevoMatMetros('');
+  };
+
+  const agregarMaterialABorrador = () => {
+    const metros = Number(nuevoMatMetros);
+    if (!nuevoMatId || !Number.isFinite(metros) || metros <= 0) {
+      setErrorRed('Selecciona un perfil y captura una cantidad de metros mayor a 0.');
+      return;
+    }
+    setErrorRed(null);
+    setRecetaBorrador((prev) => [...prev, { materialId: nuevoMatId, cantidadMetros: metros }]);
+    setNuevoMatId('');
+    setNuevoMatMetros('');
+  };
+
+  // Guardar receta de fabricación personalizada (solo para esta obra, exclusivo Admin)
+  const guardarRecetaFabricacion = async (elementoId: string, modeloNombre: string) => {
+    if (!esAdmin || !obraActiva || guardando) return;
+    const recetaLimpia = recetaBorrador
+      .filter((r) => r.materialId && Number(r.cantidadMetros) > 0)
+      .map((r) => ({ materialId: r.materialId, cantidadMetros: Number(r.cantidadMetros) }));
+
+    const elementosActualizados = obraActiva.elementos.map((el) =>
+      el.id === elementoId ? { ...el, recetaFabricacion: recetaLimpia } : el
+    );
+
+    // Asegurar que los materiales nuevos aparezcan en preciosFactura
+    const preciosActualizados: PrecioFactura[] = [...(obraActiva.preciosFactura || [])];
+    const idsPrecios = new Set(preciosActualizados.map((p) => p.materialId));
+    recetaLimpia.forEach((req) => {
+      if (!idsPrecios.has(req.materialId)) {
+        idsPrecios.add(req.materialId);
+        preciosActualizados.push({ materialId: req.materialId, costoRealPorMetro: 0 });
+      }
+    });
+
+    setGuardando(true);
+    setErrorRed(null);
+    try {
+      await updateDoc(doc(db, 'obras', obraActiva.id), {
+        elementos: elementosActualizados,
+        preciosFactura: preciosActualizados,
+      });
+      mostrarExito(`Materiales de fabricación actualizados para "${modeloNombre}" (solo en esta obra).`);
+    } catch (err: unknown) {
+      console.error('Error al guardar receta de fabricación:', err);
+      setErrorRed(getErrorMessage(err, 'No se pudieron guardar los materiales de fabricación.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  // Restaurar receta de fabricación desde el catálogo maestro (exclusivo Admin)
+  const restaurarRecetaCatalogo = async (el: ElementoObra, modeloNombre: string) => {
+    if (!esAdmin || !obraActiva || guardando) return;
     const mod = modelos.find((m) => m.id === el.modeloId);
+    const recetaOriginal = (mod?.receta || []).map((r) => ({ ...r }));
+
+    const elementosActualizados = obraActiva.elementos.map((item) => {
+      if (item.id !== el.id) return item;
+      const copia = { ...item };
+      delete copia.recetaFabricacion;
+      return copia;
+    });
+
+    setRecetaBorrador(recetaOriginal);
+    await guardarElementosEnNube(
+      obraActiva.id,
+      elementosActualizados,
+      `Receta de "${modeloNombre}" restaurada desde el Catálogo de Modelos.`
+    );
+  };
+
+  // Actualizar precio por tramo de un material en la obra (Admin y Administración)
+  const actualizarPrecioMaterialObra = (materialId: string, valorStr: string) => {
+    if (!puedeEditarPrecioDestajo || !obraActiva) return;
+    const num = valorStr.trim() === '' ? 0 : Math.max(0, Number(valorStr));
+    if (Number.isNaN(num)) return;
+
+    const existentes = obraActiva.preciosFactura || [];
+    const yaExiste = existentes.some((p) => p.materialId === materialId);
+    const preciosActualizados: PrecioFactura[] = yaExiste
+      ? existentes.map((p) => (p.materialId === materialId ? { ...p, costoRealPorMetro: num } : p))
+      : [...existentes, { materialId, costoRealPorMetro: num }];
+
+    setObras((prev) =>
+      prev.map((o) => (o.id === obraActiva.id ? { ...o, preciosFactura: preciosActualizados } : o))
+    );
+
+    if (debouncePrecioMatRef.current) clearTimeout(debouncePrecioMatRef.current);
+    const obraIdTarget = obraActiva.id;
+    debouncePrecioMatRef.current = setTimeout(async () => {
+      try {
+        await updateDoc(doc(db, 'obras', obraIdTarget), {
+          preciosFactura: preciosActualizados,
+        });
+        setErrorRed(null);
+      } catch (err: unknown) {
+        console.error('Error al actualizar precio de material en Taller:', err);
+        setErrorRed(getErrorMessage(err, 'No se pudo guardar el precio del material en Firestore.'));
+      }
+    }, 500);
+  };
+
+  // Calcular costo destajo unitario (manual si existe, de lo contrario receta de fabricación * preciosFactura)
+  const calcularCostoDestajoUnitario = (el: ElementoObra) => {
+    const receta = obtenerRecetaEfectiva(el);
     let calculado = 0;
-    mod?.receta.forEach((req) => {
+    receta.forEach((req) => {
       const mat = materiales.find((m) => m.id === req.materialId);
       const longitudVenta = mat?.longitudTramo || 6;
       const precioObj = obraActiva?.preciosFactura?.find((p) => p.materialId === req.materialId);
@@ -509,10 +1020,156 @@ export default function DestajosTaller({
     };
   };
 
-  // Totales financieros de la obra seleccionada
+  // Lista consolidada de todos los materiales usados por todos los modelos de la obra activa
+  // Suma (metros por pieza × cantidad de piezas de cada modelo)
+  const materialesConsolidados = (() => {
+    if (!obraActiva?.elementos?.length) return [];
+    const mapa = new Map<
+      string,
+      { materialId: string; totalMetros: number; desgloseModelos: string[] }
+    >();
+
+    obraActiva.elementos.forEach((el) => {
+      const nombreMod = obtenerNombreElemento(el);
+      const cantPiezas = Number(el.cantidad) || 0;
+      if (cantPiezas <= 0) return;
+      const receta = obtenerRecetaEfectiva(el);
+      receta.forEach((req) => {
+        const metrosPza = Number(req.cantidadMetros) || 0;
+        if (!req.materialId || metrosPza <= 0) return;
+        const metrosTot = metrosPza * cantPiezas;
+        const actual = mapa.get(req.materialId) || {
+          materialId: req.materialId,
+          totalMetros: 0,
+          desgloseModelos: [],
+        };
+        actual.totalMetros += metrosTot;
+        actual.desgloseModelos.push(
+          `${nombreMod} (${cantPiezas} pz × ${metrosPza.toFixed(2)}m = ${metrosTot.toFixed(2)}m)`
+        );
+        mapa.set(req.materialId, actual);
+      });
+    });
+
+    return Array.from(mapa.values())
+      .map((entry) => {
+        const mat = materiales.find((m) => m.id === entry.materialId);
+        const longitudTramo = mat?.longitudTramo && mat.longitudTramo > 0 ? mat.longitudTramo : 6;
+        const tramos = entry.totalMetros > 0 ? Math.ceil(entry.totalMetros / longitudTramo) : 0;
+        const precioObj = obraActiva.preciosFactura?.find((p) => p.materialId === entry.materialId);
+        const precioPorTramo = precioObj ? precioObj.costoRealPorMetro : 0;
+        const costoPorMetro = precioPorTramo / longitudTramo;
+        const costoTotal = entry.totalMetros * costoPorMetro;
+        return {
+          materialId: entry.materialId,
+          nombre: mat?.nombre || entry.materialId,
+          pesoPorMetro: mat?.pesoPorMetro || 0,
+          longitudTramo,
+          totalMetros: entry.totalMetros,
+          tramos,
+          precioPorTramo,
+          costoPorMetro,
+          costoTotal,
+          desgloseModelos: entry.desgloseModelos,
+        };
+      })
+      .sort((a, b) => b.totalMetros - a.totalMetros);
+  })();
+
+  // Helper para priorizar los perfiles en uso de la obra al inicio del dropdown
+  const renderOpcionesPerfilesObra = () => {
+    const idsEnObra = new Set(materialesConsolidados.map((m) => m.materialId));
+    const enObra = materiales.filter((m) => idsEnObra.has(m.id));
+    const resto = materiales.filter((m) => !idsEnObra.has(m.id));
+    if (enObra.length === 0) {
+      return materiales.map((m) => (
+        <option key={m.id} value={m.id}>
+          {m.nombre} ({m.pesoPorMetro} kg/m • Tramo {m.longitudTramo || 6}m)
+        </option>
+      ));
+    }
+    return (
+      <>
+        <optgroup label="⭐ Perfiles usados en esta obra">
+          {enObra.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.nombre} ({m.pesoPorMetro} kg/m • Tramo {m.longitudTramo || 6}m)
+            </option>
+          ))}
+        </optgroup>
+        {resto.length > 0 && (
+          <optgroup label="📋 Todos los demás perfiles">
+            {resto.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.nombre} ({m.pesoPorMetro} kg/m • Tramo {m.longitudTramo || 6}m)
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </>
+    );
+  };
+
+  // Datos calculados para la matriz semanal de destajos
+  const semanasCalendario = generarSemanasDelAnio(anioDestajo);
+  const mapaSemanasGuardadas = new Map<string, SemanaDestajoObra>();
+  (obraActiva?.destajosSemanales || []).forEach((s) => {
+    mapaSemanasGuardadas.set(s.clave, s);
+  });
+
+  // Acumulados reales por elemento (a lo largo de todas las semanas guardadas)
+  const acumuladoRealPorElemento = new Map<string, number>();
+  (obraActiva?.destajosSemanales || []).forEach((s) => {
+    Object.entries(s.celdas || {}).forEach(([elId, celda]) => {
+      if (celda?.real) {
+        acumuladoRealPorElemento.set(elId, (acumuladoRealPorElemento.get(elId) || 0) + celda.real);
+      }
+    });
+  });
+
+  // Totales financieros de la obra seleccionada (para Admin y Administración)
+  const elementosObra = obraActiva?.elementos || [];
   let granTotalContratado = 0;
-  let granTotalPagado = 0;
-  let granTotalPorCobrar = 0;
+  let granTotalProyectadoDinero = 0;
+  let granTotalRealDinero = 0;
+  let granTotalPagadoDinero = 0;
+
+  if (obraActiva && puedeVerDestajos) {
+    elementosObra.forEach((el) => {
+      const { aplicado } = calcularCostoDestajoUnitario(el);
+      granTotalContratado += (el.cantidad || 0) * aplicado;
+    });
+    (obraActiva.destajosSemanales || []).forEach((s) => {
+      let realSem = 0;
+      let proySem = 0;
+      elementosObra.forEach((el) => {
+        const { aplicado } = calcularCostoDestajoUnitario(el);
+        const celda = s.celdas?.[el.id];
+        if (celda?.proyectado) proySem += celda.proyectado * aplicado;
+        if (celda?.real) realSem += celda.real * aplicado;
+      });
+      granTotalProyectadoDinero += proySem;
+      granTotalRealDinero += realSem;
+      if (s.pagada) granTotalPagadoDinero += realSem;
+    });
+  }
+
+  const semanasVisibles = semanasCalendario.filter((sem) => {
+    if (filtroSemanas === 'todas') return true;
+    if (filtroSemanas === 'q1') return sem.trimestre === 1;
+    if (filtroSemanas === 'q2') return sem.trimestre === 2;
+    if (filtroSemanas === 'q3') return sem.trimestre === 3;
+    if (filtroSemanas === 'q4') return sem.trimestre === 4;
+    if (filtroSemanas === 'con_movimiento') {
+      const guardada = mapaSemanasGuardadas.get(sem.clave);
+      if (!guardada) return false;
+      if (guardada.pagada) return true;
+      return Object.values(guardada.celdas || {}).some(
+        (c) => (c?.proyectado || 0) > 0 || (c?.real || 0) > 0
+      );
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-6">
@@ -541,6 +1198,8 @@ export default function DestajosTaller({
           onChange={(e) => {
             setObraActivaId(e.target.value);
             setExpandedHistorialId(null);
+            setExpandedMaterialesId(null);
+            setRecetaBorrador([]);
           }}
           disabled={cargandoObras}
         >
@@ -574,7 +1233,22 @@ export default function DestajosTaller({
                   Mueve lotes totales o parciales etapa por etapa. Selecciona una fecha o haz clic en el botón de cada etapa para trasladar piezas.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                {esAdmin && (
+                  <button
+                    type="button"
+                    disabled={guardando}
+                    onClick={sincronizarModelosDesdeObra}
+                    className={`px-3 py-1 rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                      hayModelosPorSincronizar
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm animate-pulse'
+                        : 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                    }`}
+                    title="Copiar o actualizar los modelos contratados desde Obras y Contratos hacia esta sección"
+                  >
+                    🔄 {hayModelosPorSincronizar ? 'Copiar modelos nuevos de Obras' : 'Sincronizar desde Obras'}
+                  </button>
+                )}
                 {esAdmin && (
                   <span className="px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
                     🛡️ Modo Admin: cantidades editables
@@ -623,12 +1297,15 @@ export default function DestajosTaller({
                     </tr>
                   )}
                   {obraActiva.elementos?.map((el) => {
-                    const mod = modelos.find((m) => m.id === el.modeloId);
+                    const nombreEl = obtenerNombreElemento(el);
                     const { enFab, terminados, enPintura, porInstalar, instalados, pendiente } = obtenerConteos(el);
                     const diasPintura = enPintura > 0 ? calcularDiasTranscurridos(el.fechaEnvioPintura) : 0;
                     const alertaPintura = enPintura > 0 && diasPintura > 7;
                     const movs = el.movimientos || [];
                     const historialAbierto = expandedHistorialId === el.id;
+                    const recetaEfectiva = obtenerRecetaEfectiva(el);
+                    const materialesAbierto = expandedMaterialesId === el.id;
+                    const recetaPersonalizada = Array.isArray(el.recetaFabricacion);
 
                     return (
                       <Fragment key={el.id}>
@@ -637,8 +1314,8 @@ export default function DestajosTaller({
                           <td className="p-2.5 sticky left-0 bg-white dark:bg-gray-900 z-10 border-r border-gray-200 dark:border-gray-800">
                             <div className="flex items-start justify-between gap-2">
                               <div>
-                                <p className="font-bold text-gray-900 dark:text-white whitespace-normal max-w-[200px] leading-tight">
-                                  {mod?.nombre || 'Modelo sin nombre'}
+                                <p className="font-bold text-gray-900 dark:text-white whitespace-normal max-w-[220px] leading-tight">
+                                  {nombreEl}
                                 </p>
                                 <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
                                   <span className="font-bold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 px-1.5 py-0.5 rounded">
@@ -653,20 +1330,78 @@ export default function DestajosTaller({
                                   >
                                     Pend: {pendiente}
                                   </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleMaterialesElemento(el)}
+                                    className={`font-bold px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
+                                      materialesAbierto
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-indigo-100 dark:bg-indigo-950/60 hover:bg-indigo-200 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                    }`}
+                                    title={
+                                      esAdmin
+                                        ? 'Haz clic para ver y editar los materiales y cantidades de este modelo'
+                                        : 'Haz clic para ver los materiales y cantidades de este modelo'
+                                    }
+                                  >
+                                    {recetaPersonalizada ? '✏️ Receta obra' : '🔩 Ver receta'} ({recetaEfectiva.length})
+                                  </button>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => setExpandedHistorialId(historialAbierto ? null : el.id)}
-                                className={`text-[10px] font-bold px-1.5 py-1 rounded border transition-colors cursor-pointer flex-shrink-0 ${
-                                  historialAbierto
-                                    ? 'bg-blue-600 text-white border-blue-600'
-                                    : 'bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-blue-50'
-                                }`}
-                                title="Ver historial de movimientos y opción Deshacer"
-                              >
-                                🕒 {movs.length}
-                              </button>
+                              <div className="flex flex-col gap-1 flex-shrink-0">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleMaterialesElemento(el)}
+                                    className={`text-[10px] font-bold px-1.5 py-1 rounded border transition-colors cursor-pointer ${
+                                      materialesAbierto
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100'
+                                    }`}
+                                    title={
+                                      esAdmin
+                                        ? 'Ver y editar materiales de fabricación de este modelo (solo esta obra)'
+                                        : 'Ver lista de materiales de fabricación de este modelo'
+                                    }
+                                  >
+                                    🔩 {recetaEfectiva.length}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedHistorialId(historialAbierto ? null : el.id)}
+                                    className={`text-[10px] font-bold px-1.5 py-1 rounded border transition-colors cursor-pointer ${
+                                      historialAbierto
+                                        ? 'bg-blue-600 text-white border-blue-600'
+                                        : 'bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-blue-50'
+                                    }`}
+                                    title="Ver historial de movimientos y opción Deshacer"
+                                  >
+                                    🕒 {movs.length}
+                                  </button>
+                                </div>
+                                {esAdmin && (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={guardando}
+                                      onClick={() => abrirModalEditarElemento(el)}
+                                      className="flex-1 text-[10px] font-bold px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Editar código, descripción o cantidad meta de este modelo"
+                                    >
+                                      ✏️
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={guardando}
+                                      onClick={() => eliminarElementoTaller(el)}
+                                      className="flex-1 text-[10px] font-bold px-1.5 py-0.5 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 transition-colors cursor-pointer disabled:opacity-50"
+                                      title="Eliminar este modelo de Taller y Destajos"
+                                    >
+                                      🗑️
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </td>
 
@@ -913,13 +1648,222 @@ export default function DestajosTaller({
                           </td>
                         </tr>
 
+                        {/* PANEL DESPLEGABLE DE MATERIALES DE FABRICACIÓN DEL MODELO */}
+                        {materialesAbierto && (
+                          <tr className="bg-indigo-50/60 dark:bg-indigo-950/30">
+                            <td colSpan={10} className="p-4 whitespace-normal">
+                              <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+                                <div>
+                                  <span className="text-xs font-black text-indigo-950 dark:text-indigo-200">
+                                    🔩 Materiales de Fabricación — {nombreEl} ({el.cantidad} pz contratadas)
+                                  </span>
+                                  <p className="text-[11px] text-gray-600 dark:text-gray-400">
+                                    {esAdmin
+                                      ? 'Edita los perfiles o metros para la fabricación de esta obra. Los cambios no alteran el Catálogo de Modelos ni otras obras.'
+                                      : 'Lista de perfiles y metros asignados para fabricar este modelo en esta obra.'}
+                                  </p>
+                                </div>
+                                {esAdmin && (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                      defaultValue=""
+                                      onChange={(e) => {
+                                        const modeloOrigen = modelos.find((m) => m.id === e.target.value);
+                                        if (modeloOrigen) {
+                                          setRecetaBorrador(modeloOrigen.receta.map((r) => ({ ...r })));
+                                        }
+                                        e.target.value = '';
+                                      }}
+                                      className="p-1.5 border border-indigo-300 dark:border-indigo-700 rounded-lg text-[11px] font-bold bg-white dark:bg-gray-800 text-indigo-900 dark:text-indigo-200"
+                                      title="Copiar materiales desde un modelo existente del Catálogo de Modelos"
+                                    >
+                                      <option value="">📋 Cargar receta de modelo...</option>
+                                      {modelos.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          {m.nombre} ({m.receta.length} perf.)
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {recetaPersonalizada && el.modeloId && (
+                                      <button
+                                        type="button"
+                                        disabled={guardando}
+                                        onClick={() => restaurarRecetaCatalogo(el, nombreEl)}
+                                        className="bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-200 font-bold px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer"
+                                      >
+                                        ↩️ Restaurar del Catálogo
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={guardando}
+                                      onClick={() => guardarRecetaFabricacion(el.id, nombreEl)}
+                                      className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-3.5 py-1.5 rounded-lg text-[11px] shadow-sm transition-colors cursor-pointer"
+                                    >
+                                      💾 Guardar Materiales
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="overflow-x-auto rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-900">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="bg-indigo-100/70 dark:bg-indigo-950/60 text-indigo-950 dark:text-indigo-200 border-b border-indigo-200 dark:border-indigo-800 text-[11px]">
+                                    <tr>
+                                      <th className="p-2 font-bold">Perfil / Material</th>
+                                      <th className="p-2 text-center font-bold">Metros / pza</th>
+                                      <th className="p-2 text-center font-bold">Total Obra ({el.cantidad} pz)</th>
+                                      {puedeVerDestajos && (
+                                        <th className="p-2 text-right font-bold">Costo Material / pza</th>
+                                      )}
+                                      {esAdmin && <th className="p-2 text-center font-bold w-14">Quitar</th>}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                                    {(esAdmin ? recetaBorrador : recetaEfectiva).length === 0 ? (
+                                      <tr>
+                                        <td
+                                          colSpan={3 + (puedeVerDestajos ? 1 : 0) + (esAdmin ? 1 : 0)}
+                                          className="p-4 text-center text-gray-400 italic"
+                                        >
+                                          Sin materiales asignados a este modelo.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      (esAdmin ? recetaBorrador : recetaEfectiva).map((req, idx) => {
+                                        const mat = materiales.find((m) => m.id === req.materialId);
+                                        const longTramo = mat?.longitudTramo && mat.longitudTramo > 0 ? mat.longitudTramo : 6;
+                                        const totalMl = (Number(req.cantidadMetros) || 0) * (el.cantidad || 0);
+                                        const tramosEst = totalMl > 0 ? Math.ceil(totalMl / longTramo) : 0;
+                                        const precioObj = obraActiva.preciosFactura?.find(
+                                          (p) => p.materialId === req.materialId
+                                        );
+                                        const precioTramo = precioObj ? precioObj.costoRealPorMetro : 0;
+                                        const costoPza = (Number(req.cantidadMetros) || 0) * (precioTramo / longTramo);
+
+                                        return (
+                                          <tr key={`${req.materialId}_${idx}`} className="hover:bg-gray-50 dark:hover:bg-gray-800/40">
+                                            <td className="p-2 font-semibold text-gray-900 dark:text-gray-100">
+                                              {esAdmin ? (
+                                                <select
+                                                  value={req.materialId}
+                                                  onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setRecetaBorrador((prev) =>
+                                                      prev.map((r, i) => (i === idx ? { ...r, materialId: val } : r))
+                                                    );
+                                                  }}
+                                                  className="w-full max-w-sm p-1.5 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-800 text-xs font-semibold text-gray-900 dark:text-white"
+                                                >
+                                                  {renderOpcionesPerfilesObra()}
+                                                </select>
+                                              ) : (
+                                                <span>
+                                                  {mat?.nombre || req.materialId}{' '}
+                                                  <span className="text-[10px] text-gray-400 font-normal">
+                                                    (Tramo {longTramo}m)
+                                                  </span>
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              {esAdmin ? (
+                                                <input
+                                                  type="number"
+                                                  step="0.01"
+                                                  min="0.01"
+                                                  value={req.cantidadMetros}
+                                                  onChange={(e) => {
+                                                    const val = Number(e.target.value);
+                                                    setRecetaBorrador((prev) =>
+                                                      prev.map((r, i) =>
+                                                        i === idx ? { ...r, cantidadMetros: Number.isNaN(val) ? 0 : val } : r
+                                                      )
+                                                    );
+                                                  }}
+                                                  className="w-20 p-1 text-center font-bold border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-800 text-indigo-800 dark:text-indigo-200"
+                                                />
+                                              ) : (
+                                                <span className="font-bold text-gray-800 dark:text-gray-200">
+                                                  {Number(req.cantidadMetros).toFixed(2)} ml
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-center text-gray-700 dark:text-gray-300 font-semibold">
+                                              {totalMl.toFixed(2)} ml{' '}
+                                              <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+                                                ({tramosEst} trm)
+                                              </span>
+                                            </td>
+                                            {puedeVerDestajos && (
+                                              <td className="p-2 text-right font-bold text-emerald-700 dark:text-emerald-400">
+                                                ${costoPza.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                              </td>
+                                            )}
+                                            {esAdmin && (
+                                              <td className="p-2 text-center">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setRecetaBorrador((prev) => prev.filter((_, i) => i !== idx))
+                                                  }
+                                                  className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 px-2 py-0.5 rounded font-black cursor-pointer"
+                                                  title="Quitar perfil de este modelo"
+                                                >
+                                                  ✕
+                                                </button>
+                                              </td>
+                                            )}
+                                          </tr>
+                                        );
+                                      })
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {esAdmin && (
+                                <div className="mt-3 flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800">
+                                  <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-300">
+                                    + Agregar perfil:
+                                  </span>
+                                  <select
+                                    value={nuevoMatId}
+                                    onChange={(e) => setNuevoMatId(e.target.value)}
+                                    className="flex-1 min-w-[220px] p-1.5 border border-indigo-300 dark:border-indigo-700 rounded text-xs bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                                  >
+                                    <option value="">-- Selecciona perfil de acero... --</option>
+                                    {renderOpcionesPerfilesObra()}
+                                  </select>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    placeholder="Metros / pza"
+                                    value={nuevoMatMetros}
+                                    onChange={(e) => setNuevoMatMetros(e.target.value)}
+                                    className="w-28 p-1.5 border border-indigo-300 dark:border-indigo-700 rounded text-xs text-center font-bold bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={agregarMaterialABorrador}
+                                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3 py-1.5 rounded text-xs cursor-pointer"
+                                  >
+                                    + Agregar
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+
                         {/* PANEL DESPLEGABLE DE HISTORIAL DE MOVIMIENTOS + DESHACER */}
                         {historialAbierto && (
                           <tr className="bg-slate-50 dark:bg-gray-950/70">
                             <td colSpan={10} className="p-3.5 whitespace-normal">
                               <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
                                 <span className="text-xs font-black text-gray-800 dark:text-gray-200">
-                                  🕒 Historial de movimientos — {mod?.nombre} ({movs.length})
+                                  🕒 Historial de movimientos — {nombreEl} ({movs.length})
                                 </span>
                                 {movs.length > 0 && (
                                   <button
@@ -971,177 +1915,626 @@ export default function DestajosTaller({
           </div>
 
           {/* ==================================================================== */}
-          {/* SECCIÓN 2: LIQUIDACIÓN DE DESTAJOS (SOLO ADMINISTRADOR Y ADMINISTRACIÓN) */}
+          {/* SECCIÓN 2: LISTA CONSOLIDADA DE MATERIALES Y PRECIOS BASE (ADMIN Y ADMINISTRACIÓN) */}
           {/* ==================================================================== */}
           {puedeVerDestajos && (
             <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
-            <div className="mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
-              <h3 className="font-black text-gray-900 dark:text-white text-base">
-                2. Liquidación de Destajos (Conectado a Piezas Instaladas)
-              </h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Solo se habilita el cobro sobre piezas efectivamente instaladas. Puedes ajustar el costo unitario manualmente si aplica un precio acordado.
-              </p>
-            </div>
+              <div className="flex flex-wrap justify-between items-center gap-2 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
+                <div>
+                  <h3 className="font-black text-gray-900 dark:text-white text-base">
+                    2. Lista Consolidada de Materiales y Precios Base
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Resumen automático de todos los perfiles requeridos por los modelos de esta obra. Captura el precio por tramo para calcular el costo base en Liquidación de Destajos.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    🔩 {materialesConsolidados.length} perfil(es)
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                    📦 {materialesConsolidados.reduce((acc, m) => acc + m.tramos, 0)} tramos req.
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    💰 Total Mat: $
+                    {materialesConsolidados
+                      .reduce((acc, m) => acc + m.costoTotal, 0)
+                      .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
 
-            <div className="overflow-x-auto mb-6 rounded-lg border border-gray-200 dark:border-gray-800">
-              <table className="w-full text-left text-xs whitespace-nowrap">
-                <thead className="bg-gray-800 text-white border-b border-gray-700">
-                  <tr>
-                    <th className="p-3 font-bold">Modelo</th>
-                    <th className="p-3 text-center font-bold">Contratadas</th>
-                    <th className="p-3 text-center font-bold text-emerald-300">Instaladas</th>
-                    <th className="p-3 text-center font-bold text-blue-300">Ya Pagadas</th>
-                    <th className="p-3 text-center font-bold text-amber-300 bg-gray-700/80">Por Cobrar</th>
-                    <th className="p-3 text-right font-bold text-gray-300">Costo Destajo Unitario</th>
-                    <th className="p-3 text-right font-bold text-emerald-300">Monto Por Cobrar ($)</th>
-                    <th className="p-3 text-center font-bold">Liquidación</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
-                  {(!obraActiva.elementos || obraActiva.elementos.length === 0) && (
+              <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-800">
+                <table className="w-full text-left text-xs whitespace-nowrap">
+                  <thead className="bg-slate-800 text-white border-b border-slate-700">
                     <tr>
-                      <td colSpan={8} className="p-6 text-center text-gray-400 dark:text-gray-500 italic">
-                        Sin modelos registrados en esta obra.
-                      </td>
+                      <th className="p-3 font-bold">Perfil / Material</th>
+                      <th className="p-3 text-center font-bold">Tramo</th>
+                      <th className="p-3 text-right font-bold">Metros Totales</th>
+                      <th className="p-3 text-center font-bold text-blue-300">Tramos Req.</th>
+                      <th className="p-3 text-right font-bold text-amber-300">Precio por Tramo ($)</th>
+                      <th className="p-3 text-right font-bold text-gray-300">Costo / ml</th>
+                      <th className="p-3 text-right font-bold text-emerald-300">Importe Material ($)</th>
                     </tr>
-                  )}
-                  {obraActiva.elementos?.map((el) => {
-                    const mod = modelos.find((m) => m.id === el.modeloId);
-                    const instaladas = el.cantInstalados || 0;
-                    const yaPagadas = el.cantPagados || 0;
-                    const porCobrar = Math.max(0, instaladas - yaPagadas);
-                    const { calculado, tieneManual, aplicado } = calcularCostoDestajoUnitario(el);
-                    const montoPorCobrar = porCobrar * aplicado;
-
-                    granTotalContratado += el.cantidad * aplicado;
-                    granTotalPagado += yaPagadas * aplicado;
-                    granTotalPorCobrar += montoPorCobrar;
-
-                    return (
-                      <tr key={el.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                        <td className="p-3 font-bold text-gray-900 dark:text-white">
-                          {mod?.nombre || 'Modelo sin nombre'}
+                  </thead>
+                  <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                    {materialesConsolidados.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-6 text-center text-gray-400 dark:text-gray-500 italic">
+                          Sin materiales registrados en los modelos de esta obra.
                         </td>
-                        <td className="p-3 text-center font-semibold text-gray-600 dark:text-gray-300">
-                          {el.cantidad} pz
-                        </td>
-                        <td className="p-3 text-center font-black text-emerald-700 dark:text-emerald-400">
-                          {instaladas} pz
-                        </td>
-                        <td className="p-3 text-center font-bold text-blue-700 dark:text-blue-400">
-                          {yaPagadas} pz
-                        </td>
-                        <td className="p-3 text-center bg-amber-50/70 dark:bg-amber-950/30">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full font-black ${
-                              porCobrar > 0
-                                ? 'bg-amber-200 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200'
-                                : 'bg-gray-100 dark:bg-gray-800 text-gray-400'
-                            }`}
-                          >
-                            {porCobrar} pz
-                          </span>
-                        </td>
-                        <td className="p-3 text-right">
-                          {puedeEditarPrecioDestajo ? (
-                            <div className="flex flex-col items-end gap-0.5">
+                      </tr>
+                    ) : (
+                      materialesConsolidados.map((item) => (
+                        <tr key={item.materialId} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                          <td className="p-3 whitespace-normal min-w-[260px]">
+                            <p className="font-bold text-gray-900 dark:text-white">{item.nombre}</p>
+                            <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-snug mt-0.5">
+                              {item.pesoPorMetro > 0 ? `${item.pesoPorMetro} kg/m • ` : ''}
+                              {item.desgloseModelos.join('  +  ')}
+                            </p>
+                          </td>
+                          <td className="p-3 text-center text-gray-600 dark:text-gray-300 font-semibold">
+                            {item.longitudTramo}m
+                          </td>
+                          <td className="p-3 text-right font-bold text-gray-800 dark:text-gray-200">
+                            {item.totalMetros.toFixed(2)} ml
+                          </td>
+                          <td className="p-3 text-center">
+                            <span className="inline-block px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-black">
+                              {item.tramos} trm
+                            </span>
+                          </td>
+                          <td className="p-3 text-right">
+                            {puedeEditarPrecioDestajo ? (
                               <div className="inline-flex items-center border border-amber-300 dark:border-amber-700 rounded bg-white dark:bg-gray-800 px-2 py-0.5 shadow-inner">
                                 <span className="text-amber-700 dark:text-amber-400 font-bold text-xs mr-1">$</span>
                                 <input
                                   type="number"
                                   step="0.01"
                                   min="0"
-                                  placeholder={calculado.toFixed(2)}
+                                  placeholder="0.00"
+                                  value={item.precioPorTramo || ''}
+                                  onChange={(e) => actualizarPrecioMaterialObra(item.materialId, e.target.value)}
                                   className="w-24 text-right font-bold text-gray-900 dark:text-white bg-transparent outline-none text-xs placeholder:text-gray-400"
-                                  value={el.precioDestajoManual ?? ''}
-                                  onChange={(e) => actualizarPrecioManual(el.id, e.target.value)}
-                                  title="Deja vacío para usar el costo calculado automáticamente"
+                                  title="Precio por tramo comercial para calcular el costo base de destajo"
                                 />
                               </div>
-                              <span className="text-[10px] text-gray-400">
-                                {tieneManual
-                                  ? `Calc: $${calculado.toFixed(2)}`
-                                  : 'Calculado por receta'}
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="flex flex-col items-end">
+                            ) : (
                               <span className="font-bold text-gray-800 dark:text-gray-200">
-                                ${aplicado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                ${item.precioPorTramo.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </span>
-                              <span className="text-[10px] text-gray-400">
-                                {tieneManual ? 'Precio autorizado' : 'Calculado por receta'}
+                            )}
+                          </td>
+                          <td className="p-3 text-right text-gray-600 dark:text-gray-400 font-semibold">
+                            ${item.costoPorMetro.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">
+                            ${item.costoTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ==================================================================== */}
+          {/* SECCIÓN 3 (O 2 PARA TALLER): PROGRAMACIÓN SEMANAL Y LIQUIDACIÓN DE DESTAJOS */}
+          {/* Taller captura Proyección (lunes) y Real (viernes) sin precios.      */}
+          {/* Admin y Administración capturan precio manual (con ref. de material),*/}
+          {/* ven montos Proyectado ($) / A Pagar ($) y marcan semanas pagadas.    */}
+          {/* ==================================================================== */}
+          <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm">
+            <div className="flex flex-wrap justify-between items-start gap-3 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
+              <div>
+                <h3 className="font-black text-gray-900 dark:text-white text-base">
+                  {puedeVerDestajos
+                    ? '3. Liquidación de Destajos Semanal (Proyectado vs. Real)'
+                    : '2. Programación Semanal de Destajos (Proyectado vs. Real)'}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {puedeVerDestajos
+                    ? 'Taller captura la proyección (lunes) y el avance real (viernes). Administración define el precio manual tomando como referencia el costo de material y liquida por semana.'
+                    : 'Captura al inicio de semana tu proyección (Proy.) y el viernes las piezas realmente terminadas (Real) por cada modelo.'}
+                </p>
+              </div>
+
+              {/* Controles de Año y Filtro rápido de semanas */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={anioDestajo}
+                  onChange={(e) => setAnioDestajo(Number(e.target.value))}
+                  className="px-2.5 py-1.5 border border-gray-300 dark:border-gray-700 rounded-lg font-black bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  title="Año del calendario semanal"
+                >
+                  {[2025, 2026, 2027, 2028].map((a) => (
+                    <option key={a} value={a}>
+                      Año {a}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="inline-flex flex-wrap rounded-lg border border-gray-300 dark:border-gray-700 overflow-hidden bg-gray-50 dark:bg-gray-800">
+                  {(
+                    [
+                      { id: 'todas', label: `Todas (${semanasCalendario.length})` },
+                      { id: 'con_movimiento', label: 'Con movimiento' },
+                      { id: 'q1', label: 'T1' },
+                      { id: 'q2', label: 'T2' },
+                      { id: 'q3', label: 'T3' },
+                      { id: 'q4', label: 'T4' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFiltroSemanas(f.id)}
+                      className={`px-2.5 py-1.5 font-bold text-[11px] transition-colors cursor-pointer ${
+                        filtroSemanas === f.id
+                          ? 'bg-blue-600 text-white'
+                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* MATRIZ SEMANAL CON SCROLL INTERNO Y ENCABEZADOS FIJOS */}
+            <div className="overflow-auto max-h-[58vh] min-h-[260px] mb-5 rounded-lg border border-gray-200 dark:border-gray-800">
+              <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
+                <thead className="sticky top-0 z-20 shadow-sm">
+                  {/* Fila 1 de encabezado: Semanas + Modelos (nombre, meta, precio unitario editable) + Totales */}
+                  <tr className="bg-gray-900 text-white border-b border-gray-700">
+                    <th
+                      rowSpan={2}
+                      className="p-3 font-black min-w-[175px] sticky left-0 bg-gray-900 z-30 border-r border-gray-700 align-middle"
+                    >
+                      <div>Semana del Año</div>
+                      <div className="text-[10px] font-normal text-gray-400">Rango de fechas</div>
+                    </th>
+
+                    {elementosObra.map((el) => {
+                      const { calculado, tieneManual } = calcularCostoDestajoUnitario(el);
+                      const acumuladoReal = acumuladoRealPorElemento.get(el.id) || 0;
+                      const codigoCorto = el.codigo?.trim() || obtenerNombreElemento(el);
+                      const nombreCompleto = obtenerNombreElemento(el);
+
+                      return (
+                        <th
+                          key={el.id}
+                          colSpan={2}
+                          className="p-2.5 text-center border-r border-gray-700 min-w-[155px] align-top"
+                          title={nombreCompleto}
+                        >
+                          <div className="font-black text-white text-xs truncate max-w-[175px] mx-auto">
+                            {codigoCorto}
+                          </div>
+                          {el.codigo?.trim() && el.descripcion?.trim() && (
+                            <div className="text-[10px] text-gray-400 font-normal truncate max-w-[175px] mx-auto">
+                              {el.descripcion}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-center gap-1.5 mt-1 text-[10px]">
+                            <span className="bg-gray-800 border border-gray-700 text-gray-200 px-1.5 py-0.5 rounded font-bold">
+                              Meta: {el.cantidad} pz
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-bold ${
+                                acumuladoReal >= el.cantidad && el.cantidad > 0
+                                  ? 'bg-emerald-900/70 text-emerald-300'
+                                  : 'bg-blue-900/60 text-blue-300'
+                              }`}
+                            >
+                              Real: {acumuladoReal}/{el.cantidad}
+                            </span>
+                          </div>
+
+                          {/* Precio Destajo Unitario Manual (SOLO Admin y Administración) */}
+                          {puedeVerDestajos && (
+                            <div className="mt-1.5 flex flex-col items-center gap-0.5">
+                              {puedeEditarPrecioDestajo ? (
+                                <div className="inline-flex items-center border border-amber-500/70 rounded bg-gray-800 px-1.5 py-0.5">
+                                  <span className="text-amber-400 font-bold text-[11px] mr-1">$</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder={calculado.toFixed(2)}
+                                    value={el.precioDestajoManual ?? ''}
+                                    onChange={(e) => actualizarPrecioManual(el.id, e.target.value)}
+                                    className="w-20 text-right font-bold text-white bg-transparent outline-none text-[11px] placeholder:text-gray-400"
+                                    title="Captura el precio acordado de destajo. Si queda vacío, se usa el costo de referencia de materiales."
+                                  />
+                                </div>
+                              ) : (
+                                <span className="text-amber-300 font-black text-[11px]">
+                                  ${(tieneManual ? el.precioDestajoManual! : calculado).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                              )}
+                              <span className="text-[9px] text-gray-400 font-normal">
+                                Ref. mat: ${calculado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </span>
                             </div>
                           )}
-                        </td>
-                        <td className="p-3 text-right font-black text-sm text-emerald-700 dark:text-emerald-400">
-                          ${montoPorCobrar.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                        <td className="p-3 text-center">
-                          <button
-                            type="button"
-                            disabled={porCobrar <= 0 || guardando}
-                            onClick={() =>
-                              setModalPago({
-                                elementoId: el.id,
-                                modeloNombre: mod?.nombre || 'Modelo',
-                                maxPorCobrar: porCobrar,
-                                cantidadPagar: String(porCobrar),
-                                costoUnitario: aplicado,
-                              })
-                            }
-                            className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold px-3 py-1.5 rounded-lg text-[11px] shadow-sm transition-colors cursor-pointer"
+                        </th>
+                      );
+                    })}
+
+                    {puedeVerDestajos ? (
+                      <>
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-right font-bold text-amber-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
+                        >
+                          <div>Proyectado ($)</div>
+                          <div className="text-[9px] font-normal text-amber-200/70">Prep. financiera</div>
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-right font-bold text-emerald-300 bg-gray-800 border-r border-gray-700 min-w-[115px] align-middle"
+                        >
+                          <div>A Pagar Real ($)</div>
+                          <div className="text-[9px] font-normal text-emerald-200/70">Liquidación viernes</div>
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-center font-bold bg-gray-900 min-w-[120px] align-middle"
+                        >
+                          Pago
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-center font-bold text-amber-300 bg-gray-800 border-r border-gray-700 min-w-[90px] align-middle"
+                        >
+                          Total Proy.
+                        </th>
+                        <th
+                          rowSpan={2}
+                          className="p-2.5 text-center font-bold text-emerald-300 bg-gray-800 min-w-[90px] align-middle"
+                        >
+                          Total Real
+                        </th>
+                      </>
+                    )}
+                  </tr>
+
+                  {/* Fila 2 de encabezado: Sub-columnas Proy. | Real debajo de cada modelo */}
+                  <tr className="bg-gray-800 text-[10px] uppercase tracking-wider border-b border-gray-700">
+                    {elementosObra.map((el) => (
+                      <Fragment key={`sub-${el.id}`}>
+                        <th className="py-1.5 px-2 text-center font-bold text-amber-300 bg-gray-800/90 border-r border-gray-700/60">
+                          Proy. (Lun)
+                        </th>
+                        <th className="py-1.5 px-2 text-center font-bold text-emerald-300 bg-gray-800/90 border-r border-gray-700">
+                          Real (Vie)
+                        </th>
+                      </Fragment>
+                    ))}
+                  </tr>
+                </thead>
+
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                  {elementosObra.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="p-8 text-center text-gray-400 dark:text-gray-500 italic">
+                        Sin modelos registrados en esta obra. Sincronízalos en la Sección 1 para comenzar la programación semanal.
+                      </td>
+                    </tr>
+                  ) : semanasVisibles.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={1 + elementosObra.length * 2 + (puedeVerDestajos ? 3 : 2)}
+                        className="p-8 text-center text-gray-400 dark:text-gray-500 italic"
+                      >
+                        No hay semanas con movimientos capturados en {anioDestajo}. Cambia el filtro a "Todas" para capturar.
+                      </td>
+                    </tr>
+                  ) : (
+                    semanasVisibles.map((sem) => {
+                      const guardada = mapaSemanasGuardadas.get(sem.clave);
+                      const esPagada = !!guardada?.pagada;
+                      const bloqueada = esPagada && !puedeVerDestajos;
+
+                      let totalPzasProy = 0;
+                      let totalPzasReal = 0;
+                      let montoProyectadoSem = 0;
+                      let montoRealSem = 0;
+
+                      elementosObra.forEach((el) => {
+                        const celda = guardada?.celdas?.[el.id];
+                        const p = celda?.proyectado || 0;
+                        const r = celda?.real || 0;
+                        totalPzasProy += p;
+                        totalPzasReal += r;
+                        if (puedeVerDestajos) {
+                          const { aplicado } = calcularCostoDestajoUnitario(el);
+                          montoProyectadoSem += p * aplicado;
+                          montoRealSem += r * aplicado;
+                        }
+                      });
+
+                      const tieneActividad = totalPzasProy > 0 || totalPzasReal > 0 || esPagada;
+
+                      return (
+                        <tr
+                          key={sem.clave}
+                          className={`transition-colors ${
+                            esPagada
+                              ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
+                              : tieneActividad
+                                ? 'bg-blue-50/30 dark:bg-blue-950/10'
+                                : 'hover:bg-gray-50 dark:hover:bg-gray-800/40'
+                          }`}
+                        >
+                          {/* Columna 1 fija: Semana X 2026 + rango de fechas */}
+                          <td
+                            className={`p-2.5 sticky left-0 z-10 border-r border-gray-200 dark:border-gray-800 ${
+                              esPagada
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60'
+                                : 'bg-white dark:bg-gray-900'
+                            }`}
                           >
-                            💰 Registrar Pago
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div>
+                                <div className="font-black text-gray-900 dark:text-white leading-tight">
+                                  {sem.titulo}
+                                </div>
+                                <div className="text-[10px] text-gray-500 dark:text-gray-400">
+                                  {sem.rangoTexto}
+                                </div>
+                              </div>
+                              {esPagada && (
+                                <span
+                                  className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-200 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-200"
+                                  title={guardada?.fechaPago ? `Pagada el ${guardada.fechaPago}` : 'Semana pagada'}
+                                >
+                                  ✓ Pagada
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Celdas Proy. y Real por cada modelo */}
+                          {elementosObra.map((el) => {
+                            const celda = guardada?.celdas?.[el.id];
+                            const valProy = celda?.proyectado || 0;
+                            const valReal = celda?.real || 0;
+
+                            return (
+                              <Fragment key={`${sem.clave}-${el.id}`}>
+                                <td className="p-1.5 text-center bg-amber-50/30 dark:bg-amber-950/10 border-r border-gray-200/70 dark:border-gray-800">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    disabled={bloqueada}
+                                    placeholder="0"
+                                    value={valProy || ''}
+                                    onChange={(e) =>
+                                      actualizarCeldaSemanal(
+                                        sem.clave,
+                                        sem.anio,
+                                        sem.semana,
+                                        el.id,
+                                        'proyectado',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="w-14 px-1 py-1 text-center font-bold text-xs rounded border border-amber-300/80 dark:border-amber-800 bg-white dark:bg-gray-800 text-amber-900 dark:text-amber-200 placeholder:text-gray-300 dark:placeholder:text-gray-600 focus:ring-2 focus:ring-amber-500 outline-none disabled:opacity-50"
+                                    title={`Proyección (Lunes) — ${sem.titulo}`}
+                                  />
+                                </td>
+                                <td className="p-1.5 text-center bg-emerald-50/30 dark:bg-emerald-950/10 border-r border-gray-200 dark:border-gray-800">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    disabled={bloqueada}
+                                    placeholder="0"
+                                    value={valReal || ''}
+                                    onChange={(e) =>
+                                      actualizarCeldaSemanal(
+                                        sem.clave,
+                                        sem.anio,
+                                        sem.semana,
+                                        el.id,
+                                        'real',
+                                        e.target.value
+                                      )
+                                    }
+                                    className="w-14 px-1 py-1 text-center font-black text-xs rounded border border-emerald-300/80 dark:border-emerald-800 bg-white dark:bg-gray-800 text-emerald-900 dark:text-emerald-200 placeholder:text-gray-300 dark:placeholder:text-gray-600 focus:ring-2 focus:ring-emerald-500 outline-none disabled:opacity-50"
+                                    title={`Avance Real (Viernes) — ${sem.titulo}`}
+                                  />
+                                </td>
+                              </Fragment>
+                            );
+                          })}
+
+                          {/* Columnas derechas: Montos ($) + Marcar Pagada (Admin/Administración) o Solo Pzas (Taller) */}
+                          {puedeVerDestajos ? (
+                            <>
+                              <td className="p-2.5 text-right font-bold text-amber-800 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20 border-r border-gray-200 dark:border-gray-800">
+                                ${montoProyectadoSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20 border-r border-gray-200 dark:border-gray-800">
+                                ${montoRealSem.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-2 text-center">
+                                <button
+                                  type="button"
+                                  disabled={guardando || (!esPagada && totalPzasReal <= 0)}
+                                  onClick={() => toggleSemanaPagada(sem.clave, sem.anio, sem.semana)}
+                                  className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-colors cursor-pointer disabled:opacity-40 ${
+                                    esPagada
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                                      : 'bg-gray-200 dark:bg-gray-800 hover:bg-emerald-600 hover:text-white text-gray-800 dark:text-gray-200'
+                                  }`}
+                                  title={
+                                    esPagada
+                                      ? 'Haz clic para quitar marca de pagada'
+                                      : 'Marcar esta semana como liquidada/pagada'
+                                  }
+                                >
+                                  {esPagada ? '✓ Pagada' : '💰 Pagar'}
+                                </button>
+                              </td>
+                            </>
+                          ) : (
+                            <>
+                              <td className="p-2.5 text-center font-bold text-amber-800 dark:text-amber-300 border-r border-gray-200 dark:border-gray-800">
+                                {totalPzasProy} pz
+                              </td>
+                              <td className="p-2.5 text-center font-black text-emerald-700 dark:text-emerald-300">
+                                {totalPzasReal} pz
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
 
-            {/* RESUMEN FINANCIERO DE DESTAJOS */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-xl text-center border border-gray-200 dark:border-gray-700">
-                <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mb-1">
-                  Destajo Total Contratado
-                </p>
-                <p className="text-xl font-black text-gray-900 dark:text-white">
-                  ${granTotalContratado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </p>
+            {/* RESUMEN FINANCIERO DE DESTAJOS (SOLO ADMIN Y ADMINISTRACIÓN) */}
+            {puedeVerDestajos && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-xl text-center border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-600 dark:text-gray-400 font-bold mb-1">
+                    Destajo Total Contratado
+                  </p>
+                  <p className="text-xl font-black text-gray-900 dark:text-white">
+                    ${granTotalContratado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+                <div className="bg-amber-50 dark:bg-amber-950/40 p-4 rounded-xl text-center border border-amber-200 dark:border-amber-800">
+                  <p className="text-xs text-amber-800 dark:text-amber-300 font-bold mb-1">
+                    Proyectado Acumulado
+                  </p>
+                  <p className="text-xl font-black text-amber-700 dark:text-amber-300">
+                    ${granTotalProyectadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+                <div className="bg-emerald-50 dark:bg-emerald-950/40 p-4 rounded-xl text-center border border-emerald-200 dark:border-emerald-800">
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-bold mb-1">
+                    Real Pagado (Semanas Pagadas)
+                  </p>
+                  <p className="text-xl font-black text-emerald-700 dark:text-emerald-300">
+                    ${granTotalPagadoDinero.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+                <div className="bg-blue-50 dark:bg-blue-950/40 p-4 rounded-xl text-center border border-blue-200 dark:border-blue-800">
+                  <p className="text-xs text-blue-700 dark:text-blue-300 font-bold mb-1">
+                    Real Pendiente de Pago
+                  </p>
+                  <p className="text-xl font-black text-blue-700 dark:text-blue-300">
+                    ${Math.max(0, granTotalRealDinero - granTotalPagadoDinero).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
               </div>
-              <div className="bg-amber-50 dark:bg-amber-950/40 p-4 rounded-xl text-center border border-amber-200 dark:border-amber-800">
-                <p className="text-xs text-amber-800 dark:text-amber-300 font-bold mb-1">
-                  Por Cobrar (Instalado)
-                </p>
-                <p className="text-xl font-black text-amber-700 dark:text-amber-300">
-                  ${granTotalPorCobrar.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </p>
-              </div>
-              <div className="bg-emerald-50 dark:bg-emerald-950/40 p-4 rounded-xl text-center border border-emerald-200 dark:border-emerald-800">
-                <p className="text-xs text-emerald-700 dark:text-emerald-300 font-bold mb-1">
-                  Monto Ya Pagado
-                </p>
-                <p className="text-xl font-black text-emerald-700 dark:text-emerald-300">
-                  ${granTotalPagado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </p>
-              </div>
-              <div className="bg-red-50 dark:bg-red-950/40 p-4 rounded-xl text-center border border-red-200 dark:border-red-800">
-                <p className="text-xs text-red-700 dark:text-red-300 font-bold mb-1">
-                  Saldo Total Contrato
-                </p>
-                <p className="text-xl font-black text-red-700 dark:text-red-300">
-                  ${Math.max(0, granTotalContratado - granTotalPagado).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </p>
-              </div>
-            </div>
+            )}
           </div>
-          )}
         </>
+      )}
+
+      {/* MODAL PARA EDITAR MODELO / CONCEPTO EN TALLER (EXCLUSIVO ADMIN) */}
+      {esAdmin && modalEditarElemento && (
+        <div
+          onClick={() => setModalEditarElemento(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-md w-full p-6 border border-gray-200 dark:border-gray-700"
+          >
+            <div className="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3 mb-4">
+              <h4 className="font-black text-base text-gray-900 dark:text-white">
+                ✏️ Editar Modelo / Concepto
+              </h4>
+              <button
+                type="button"
+                onClick={() => setModalEditarElemento(null)}
+                className="text-gray-400 hover:text-gray-600 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={confirmarEditarElemento} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Código (Opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. H-01"
+                  className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm uppercase font-bold bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={modalEditarElemento.codigo}
+                  onChange={(e) =>
+                    setModalEditarElemento({ ...modalEditarElemento, codigo: e.target.value })
+                  }
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Descripción / Nombre *
+                </label>
+                <input
+                  autoFocus
+                  required
+                  type="text"
+                  className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={modalEditarElemento.descripcion}
+                  onChange={(e) =>
+                    setModalEditarElemento({ ...modalEditarElemento, descripcion: e.target.value })
+                  }
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Cantidad Meta (piezas) — Mínimo: {modalEditarElemento.minCantidad}
+                </label>
+                <input
+                  required
+                  type="number"
+                  min={modalEditarElemento.minCantidad}
+                  className="w-full p-2.5 border border-amber-300 dark:border-amber-700 rounded-lg text-base font-black text-center text-amber-800 dark:text-amber-300 bg-white dark:bg-gray-800"
+                  value={modalEditarElemento.cantidad}
+                  onChange={(e) =>
+                    setModalEditarElemento({ ...modalEditarElemento, cantidad: e.target.value })
+                  }
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                <button
+                  type="button"
+                  onClick={() => setModalEditarElemento(null)}
+                  className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-bold text-gray-600 dark:text-gray-300 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardando}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow cursor-pointer"
+                >
+                  {guardando ? 'Guardando...' : '✓ Guardar Cambios'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* MODAL PARA REGISTRAR MOVIMIENTO DE ETAPA (LOTE TOTAL O PARCIAL) */}
@@ -1228,80 +2621,6 @@ export default function DestajosTaller({
         </div>
       )}
 
-      {/* MODAL PARA REGISTRAR PAGO DE DESTAJO */}
-      {puedeVerDestajos && modalPago && (
-        <div
-          onClick={() => setModalPago(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-md w-full p-6 border border-gray-200 dark:border-gray-700"
-          >
-            <div className="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3 mb-4">
-              <div>
-                <h4 className="font-black text-base text-gray-900 dark:text-white">
-                  💰 Registrar Pago de Destajo
-                </h4>
-                <p className="text-xs text-gray-500 dark:text-gray-400">{modalPago.modeloNombre}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalPago(null)}
-                className="text-gray-400 hover:text-gray-600 font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={confirmarPagoDestajo} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
-                  Piezas instaladas a liquidar (Máximo por cobrar: {modalPago.maxPorCobrar})
-                </label>
-                <input
-                  autoFocus
-                  required
-                  type="number"
-                  min={1}
-                  max={modalPago.maxPorCobrar}
-                  className="w-full p-2.5 border border-emerald-300 dark:border-emerald-700 rounded-lg text-base font-black text-center text-emerald-700 dark:text-emerald-300 bg-white dark:bg-gray-800"
-                  value={modalPago.cantidadPagar}
-                  onChange={(e) =>
-                    setModalPago({ ...modalPago, cantidadPagar: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3 text-center">
-                <span className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                  Total a Liquidar
-                </span>
-                <span className="text-xl font-black text-emerald-800 dark:text-emerald-200">
-                  ${((Number(modalPago.cantidadPagar) || 0) * modalPago.costoUnitario).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => setModalPago(null)}
-                  className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-bold text-gray-600 dark:text-gray-300 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={guardando}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow cursor-pointer"
-                >
-                  {guardando ? 'Guardando...' : '✓ Confirmar Pago'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

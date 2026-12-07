@@ -26,7 +26,8 @@ export default function Inventario() {
     if (obraActiva) {
         obraActiva.elementos.forEach(el => {
             const mod = modelos.find(m => m.id === el.modeloId);
-            mod?.receta.forEach(req => {
+            const receta = Array.isArray(el.recetaFabricacion) ? el.recetaFabricacion : (mod?.receta || []);
+            receta.forEach(req => {
                 const actual = requerimientos.get(req.materialId) || 0;
                 requerimientos.set(req.materialId, actual + (req.cantidadMetros * el.cantidad));
             });

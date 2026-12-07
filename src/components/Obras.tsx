@@ -107,6 +107,7 @@ export default function Obras() {
 
   // ============================================================================
   // SINCRONIZACIÓN AUTOMÁTICA: catalogoAutorizado -> elementos[] & preciosFactura[]
+  // Incluye todos los conceptos del Catálogo Autorizado (con o sin modelo vinculado)
   // Mantiene intactos los avances de taller (DestajosTaller) y suministros (Inventario)
   // ============================================================================
   const sincronizarElementosDesdeCatalogo = (
@@ -114,57 +115,67 @@ export default function Obras() {
     elementosActuales: ElementoObra[],
     preciosActuales: PrecioFactura[]
   ): { elementos: ElementoObra[]; preciosFactura: PrecioFactura[] } => {
-    // 1. Acumular cantidades contratadas por modeloId
-    const cantidadesPorModelo = new Map<string, number>();
-    catalogo.forEach((p) => {
-      if (p.modeloId && p.cantidad > 0) {
-        cantidadesPorModelo.set(p.modeloId, (cantidadesPorModelo.get(p.modeloId) || 0) + p.cantidad);
-      }
-    });
-
-    // 2. Actualizar elementos existentes preservando avances, fechas, movimientos y destajo manual
+    const partidasValidas = catalogo.filter((p) => (Number(p.cantidad) || 0) > 0);
     const elementosResult: ElementoObra[] = [];
-    const modelosProcesados = new Set<string>();
+    const usados = new Set<string>();
 
-    (elementosActuales || []).forEach((el) => {
-      const nuevaCant = cantidadesPorModelo.get(el.modeloId);
-      if (nuevaCant !== undefined && nuevaCant > 0) {
-        elementosResult.push({ ...el, cantidad: nuevaCant });
-        modelosProcesados.add(el.modeloId);
-      } else {
-        // Conservar elemento legado si ya tiene avances físicos o pagos registrados en taller
-        const tieneAvances =
-          (el.cantFabricacion || 0) > 0 ||
-          (el.cantTerminados || 0) > 0 ||
-          (el.cantEnPintura || 0) > 0 ||
-          (el.cantPorInstalar || 0) > 0 ||
-          (el.cantInstalados || 0) > 0 ||
-          (el.cantPagados || 0) > 0 ||
-          (el.movimientos && el.movimientos.length > 0);
-        if (tieneAvances) {
-          elementosResult.push(el);
-          modelosProcesados.add(el.modeloId);
-        }
+    // 1. Para cada concepto del Catálogo Autorizado, enlazar con su elemento existente o crear uno nuevo
+    partidasValidas.forEach((p, idx) => {
+      let match = (elementosActuales || []).find(
+        (el) => !usados.has(el.id) && el.partidaContratoId === p.id
+      );
+      if (!match && p.modeloId) {
+        match = (elementosActuales || []).find(
+          (el) => !usados.has(el.id) && !el.partidaContratoId && el.modeloId === p.modeloId
+        );
       }
-    });
 
-    // 3. Crear elementos nuevos para modelos del catálogo que aún no existían en elementos[]
-    let idx = 0;
-    cantidadesPorModelo.forEach((cant, modeloId) => {
-      if (!modelosProcesados.has(modeloId)) {
+      if (match) {
+        usados.add(match.id);
         elementosResult.push({
-          id: `${Date.now()}-${idx++}`,
-          modeloId,
-          cantidad: cant,
+          ...match,
+          partidaContratoId: p.id,
+          modeloId: p.modeloId || match.modeloId || '',
+          codigo: p.codigo || '',
+          descripcion: p.descripcion || '',
+          cantidad: Number(p.cantidad) || 0,
+        });
+      } else {
+        const mod = p.modeloId ? modelos.find((m) => m.id === p.modeloId) : undefined;
+        elementosResult.push({
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          partidaContratoId: p.id,
+          modeloId: p.modeloId || '',
+          codigo: p.codigo || '',
+          descripcion: p.descripcion || '',
+          cantidad: Number(p.cantidad) || 0,
+          ...(mod?.receta ? { recetaFabricacion: mod.receta.map((r) => ({ ...r })) } : {}),
         });
       }
     });
 
-    // 4. Asegurar que los materiales de las recetas de esos modelos existan en preciosFactura[]
+    // 2. Conservar elementos legados que ya tengan avances físicos o pagos registrados en taller
+    (elementosActuales || []).forEach((el) => {
+      if (usados.has(el.id)) return;
+      const tieneAvances =
+        (el.cantFabricacion || 0) > 0 ||
+        (el.cantTerminados || 0) > 0 ||
+        (el.cantEnPintura || 0) > 0 ||
+        (el.cantPorInstalar || 0) > 0 ||
+        (el.cantInstalados || 0) > 0 ||
+        (el.cantPagados || 0) > 0 ||
+        (el.movimientos && el.movimientos.length > 0);
+      if (tieneAvances) {
+        elementosResult.push(el);
+      }
+    });
+
+    // 3. Asegurar que los materiales de las recetas existan en preciosFactura[]
     const preciosResult: PrecioFactura[] = [...(preciosActuales || [])];
     elementosResult.forEach((el) => {
-      const mod = modelos.find((m) => m.id === el.modeloId);
-      mod?.receta.forEach((req) => {
+      const mod = el.modeloId ? modelos.find((m) => m.id === el.modeloId) : undefined;
+      const receta = Array.isArray(el.recetaFabricacion) ? el.recetaFabricacion : (mod?.receta || []);
+      receta.forEach((req) => {
         if (!preciosResult.some((pf) => pf.materialId === req.materialId)) {
           preciosResult.push({ materialId: req.materialId, costoRealPorMetro: 0 });
         }
