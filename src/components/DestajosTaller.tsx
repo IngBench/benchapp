@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, Fragment } from 'react';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useErpData } from '../context/ErpDataContext';
 import { getErrorMessage } from '../utils/errors';
@@ -11,6 +11,7 @@ import type {
   MaterialRequerido,
   PrecioFactura,
   SemanaDestajoObra,
+  ModeloHerreria,
 } from '../types';
 
 const MESES_ES = [
@@ -103,6 +104,18 @@ interface ModalEditarElementoState {
   minCantidad: number;
 }
 
+interface ModalAgregarModeloState {
+  modo: 'existente' | 'nuevo';
+  modeloId: string;
+  codigo: string;
+  descripcion: string;
+  cantidad: string;
+  guardarEnCatalogo: boolean;
+  receta: MaterialRequerido[];
+  tempMatId: string;
+  tempMatMetros: string;
+}
+
 function getHoyISO(): string {
   return new Date().toISOString().split('T')[0];
 }
@@ -150,6 +163,7 @@ export default function DestajosTaller({
   const [nuevoMatMetros, setNuevoMatMetros] = useState<string>('');
   const [modalMovimiento, setModalMovimiento] = useState<ModalMovimientoState | null>(null);
   const [modalEditarElemento, setModalEditarElemento] = useState<ModalEditarElementoState | null>(null);
+  const [modalAgregarModelo, setModalAgregarModelo] = useState<ModalAgregarModeloState | null>(null);
 
   // Control de matriz semanal de destajos (52 semanas)
   const [anioDestajo, setAnioDestajo] = useState<number>(2026);
@@ -813,6 +827,146 @@ export default function DestajosTaller({
     }
   };
 
+  // Abrir modal para añadir modelo existente o crear uno nuevo en la obra (exclusivo Admin)
+  const abrirModalAgregarModelo = () => {
+    if (!esAdmin || !obraActiva) return;
+    setModalAgregarModelo({
+      modo: 'existente',
+      modeloId: '',
+      codigo: '',
+      descripcion: '',
+      cantidad: '1',
+      guardarEnCatalogo: true,
+      receta: [],
+      tempMatId: '',
+      tempMatMetros: '',
+    });
+  };
+
+  const agregarPerfilAModalNuevo = () => {
+    if (!modalAgregarModelo) return;
+    const metros = Number(modalAgregarModelo.tempMatMetros);
+    if (!modalAgregarModelo.tempMatId || !Number.isFinite(metros) || metros <= 0) {
+      setErrorRed('Selecciona un perfil y captura una cantidad de metros mayor a 0.');
+      return;
+    }
+    setErrorRed(null);
+    setModalAgregarModelo({
+      ...modalAgregarModelo,
+      receta: [
+        ...modalAgregarModelo.receta,
+        { materialId: modalAgregarModelo.tempMatId, cantidadMetros: metros },
+      ],
+      tempMatId: '',
+      tempMatMetros: '',
+    });
+  };
+
+  const confirmarAgregarModelo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!esAdmin || !obraActiva || !modalAgregarModelo || guardando) return;
+
+    const cant = Math.floor(Number(modalAgregarModelo.cantidad));
+    if (!Number.isFinite(cant) || cant <= 0) {
+      setErrorRed('La cantidad meta debe ser mayor a 0.');
+      return;
+    }
+
+    const codigoLimpio = modalAgregarModelo.codigo.trim().toUpperCase();
+    const descLimpia = modalAgregarModelo.descripcion.trim();
+
+    let modeloIdFinal = '';
+    let recetaFinal: MaterialRequerido[] = [];
+
+    if (modalAgregarModelo.modo === 'existente') {
+      if (!modalAgregarModelo.modeloId) {
+        setErrorRed('Selecciona un modelo existente del catálogo.');
+        return;
+      }
+      const mod = modelos.find((m) => m.id === modalAgregarModelo.modeloId);
+      if (!mod) {
+        setErrorRed('No se encontró el modelo seleccionado.');
+        return;
+      }
+      modeloIdFinal = mod.id;
+      recetaFinal = (mod.receta || []).map((r) => ({ ...r }));
+    } else {
+      if (!descLimpia) {
+        setErrorRed('Ingresa un nombre o descripción para el nuevo modelo.');
+        return;
+      }
+      recetaFinal = modalAgregarModelo.receta
+        .filter((r) => r.materialId && Number(r.cantidadMetros) > 0)
+        .map((r) => ({ materialId: r.materialId, cantidadMetros: Number(r.cantidadMetros) }));
+
+      if (modalAgregarModelo.guardarEnCatalogo) {
+        const nuevoId = `mod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const nuevoModelo: ModeloHerreria = {
+          id: nuevoId,
+          nombre: descLimpia,
+          receta: recetaFinal,
+        };
+        setGuardando(true);
+        setErrorRed(null);
+        try {
+          await setDoc(doc(db, 'modelos', nuevoId), nuevoModelo);
+          modeloIdFinal = nuevoId;
+        } catch (err: unknown) {
+          console.error('Error al crear modelo en catálogo desde Taller:', err);
+          setErrorRed(getErrorMessage(err, 'No se pudo guardar el nuevo modelo en el catálogo.'));
+          setGuardando(false);
+          return;
+        }
+      }
+    }
+
+    const nuevoElemento: ElementoObra = {
+      id: `el_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      modeloId: modeloIdFinal,
+      codigo: codigoLimpio,
+      descripcion: descLimpia || (modelos.find((m) => m.id === modeloIdFinal)?.nombre || ''),
+      cantidad: cant,
+      cantFabricacion: 0,
+      cantTerminados: 0,
+      cantEnPintura: 0,
+      cantPorInstalar: 0,
+      cantInstalados: 0,
+      cantPagados: 0,
+      movimientos: [],
+      recetaFabricacion: recetaFinal,
+    };
+
+    const elementosActualizados = [...(obraActiva.elementos || []), nuevoElemento];
+
+    // Asegurar que los perfiles de la receta aparezcan en preciosFactura
+    const preciosActualizados: PrecioFactura[] = [...(obraActiva.preciosFactura || [])];
+    const idsPrecios = new Set(preciosActualizados.map((p) => p.materialId));
+    recetaFinal.forEach((req) => {
+      if (!idsPrecios.has(req.materialId)) {
+        idsPrecios.add(req.materialId);
+        preciosActualizados.push({ materialId: req.materialId, costoRealPorMetro: 0 });
+      }
+    });
+
+    setGuardando(true);
+    setErrorRed(null);
+    try {
+      await updateDoc(doc(db, 'obras', obraActiva.id), {
+        elementos: elementosActualizados,
+        preciosFactura: preciosActualizados,
+      });
+      setModalAgregarModelo(null);
+      mostrarExito(
+        `Modelo "${codigoLimpio ? `${codigoLimpio} — ` : ''}${nuevoElemento.descripcion}" agregado (${cant} pz).`
+      );
+    } catch (err: unknown) {
+      console.error('Error al agregar modelo en Taller:', err);
+      setErrorRed(getErrorMessage(err, 'No se pudo agregar el modelo a la obra.'));
+    } finally {
+      setGuardando(false);
+    }
+  };
+
   // Abrir modal para editar datos de un modelo/concepto en Taller (exclusivo Admin)
   const abrirModalEditarElemento = (el: ElementoObra) => {
     if (!esAdmin) return;
@@ -1234,6 +1388,17 @@ export default function DestajosTaller({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                {esAdmin && (
+                  <button
+                    type="button"
+                    disabled={guardando}
+                    onClick={abrirModalAgregarModelo}
+                    className="px-3 py-1 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-600 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                    title="Añadir un modelo existente del catálogo o crear un modelo nuevo en esta obra"
+                  >
+                    ➕ Agregar Modelo
+                  </button>
+                )}
                 {esAdmin && (
                   <button
                     type="button"
@@ -2443,6 +2608,263 @@ export default function DestajosTaller({
             )}
           </div>
         </>
+      )}
+
+      {/* MODAL PARA AGREGAR MODELO EXISTENTE O CREAR NUEVO MODELO (EXCLUSIVO ADMIN) */}
+      {esAdmin && modalAgregarModelo && (
+        <div
+          onClick={() => setModalAgregarModelo(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex justify-between items-center border-b border-gray-200 dark:border-gray-700 pb-3 mb-4">
+              <h4 className="font-black text-base text-gray-900 dark:text-white">
+                ➕ Agregar Modelo a esta Obra
+              </h4>
+              <button
+                type="button"
+                onClick={() => setModalAgregarModelo(null)}
+                className="text-gray-400 hover:text-gray-600 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Pestañas: Modelo Existente vs Crear Nuevo Modelo */}
+            <div className="grid grid-cols-2 gap-2 mb-4 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() =>
+                  setModalAgregarModelo({
+                    ...modalAgregarModelo,
+                    modo: 'existente',
+                  })
+                }
+                className={`py-2 px-3 rounded-lg text-xs font-black transition-colors cursor-pointer ${
+                  modalAgregarModelo.modo === 'existente'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                }`}
+              >
+                📦 Modelo Existente
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setModalAgregarModelo({
+                    ...modalAgregarModelo,
+                    modo: 'nuevo',
+                  })
+                }
+                className={`py-2 px-3 rounded-lg text-xs font-black transition-colors cursor-pointer ${
+                  modalAgregarModelo.modo === 'nuevo'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                }`}
+              >
+                ✨ Crear Nuevo Modelo
+              </button>
+            </div>
+
+            <form onSubmit={confirmarAgregarModelo} className="space-y-4">
+              {modalAgregarModelo.modo === 'existente' && (
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                    Seleccionar Modelo del Catálogo *
+                  </label>
+                  <select
+                    required
+                    value={modalAgregarModelo.modeloId}
+                    onChange={(e) => {
+                      const selId = e.target.value;
+                      const mod = modelos.find((m) => m.id === selId);
+                      setModalAgregarModelo({
+                        ...modalAgregarModelo,
+                        modeloId: selId,
+                        descripcion: mod ? mod.nombre : modalAgregarModelo.descripcion,
+                      });
+                    }}
+                    className="w-full p-2.5 border border-indigo-300 dark:border-indigo-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white font-semibold"
+                  >
+                    <option value="">-- Selecciona un modelo... --</option>
+                    {modelos.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.nombre} ({m.receta?.length || 0} perfiles)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                    Código (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej. H-07"
+                    className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm uppercase font-bold bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                    value={modalAgregarModelo.codigo}
+                    onChange={(e) =>
+                      setModalAgregarModelo({ ...modalAgregarModelo, codigo: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                    {modalAgregarModelo.modo === 'nuevo'
+                      ? 'Nombre / Descripción del Nuevo Modelo *'
+                      : 'Descripción en Obra (Editable)'}
+                  </label>
+                  <input
+                    required={modalAgregarModelo.modo === 'nuevo'}
+                    type="text"
+                    placeholder="Ej. PUERTA PEATONAL 1.00 X 2.10"
+                    className="w-full p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                    value={modalAgregarModelo.descripcion}
+                    onChange={(e) =>
+                      setModalAgregarModelo({ ...modalAgregarModelo, descripcion: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Cantidad Meta (piezas) *
+                </label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  className="w-full p-2.5 border border-indigo-300 dark:border-indigo-700 rounded-lg text-base font-black text-center text-indigo-800 dark:text-indigo-300 bg-white dark:bg-gray-800"
+                  value={modalAgregarModelo.cantidad}
+                  onChange={(e) =>
+                    setModalAgregarModelo({ ...modalAgregarModelo, cantidad: e.target.value })
+                  }
+                />
+              </div>
+
+              {modalAgregarModelo.modo === 'nuevo' && (
+                <>
+                  <label className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={modalAgregarModelo.guardarEnCatalogo}
+                      onChange={(e) =>
+                        setModalAgregarModelo({
+                          ...modalAgregarModelo,
+                          guardarEnCatalogo: e.target.checked,
+                        })
+                      }
+                      className="rounded"
+                    />
+                    <span>Guardar también en el Catálogo General de Modelos de Herrería</span>
+                  </label>
+
+                  {/* Materiales iniciales (opcionales) */}
+                  <div className="bg-gray-50 dark:bg-gray-800/70 p-3 rounded-xl border border-gray-200 dark:border-gray-700 space-y-2.5">
+                    <span className="block text-xs font-black text-gray-800 dark:text-gray-200">
+                      🔩 Materiales / Receta inicial (Opcional)
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={modalAgregarModelo.tempMatId}
+                        onChange={(e) =>
+                          setModalAgregarModelo({ ...modalAgregarModelo, tempMatId: e.target.value })
+                        }
+                        className="flex-1 min-w-[180px] p-1.5 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                      >
+                        <option value="">-- Selecciona perfil... --</option>
+                        {renderOpcionesPerfilesObra()}
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        placeholder="Metros/pz"
+                        value={modalAgregarModelo.tempMatMetros}
+                        onChange={(e) =>
+                          setModalAgregarModelo({
+                            ...modalAgregarModelo,
+                            tempMatMetros: e.target.value,
+                          })
+                        }
+                        className="w-24 p-1.5 border border-gray-300 dark:border-gray-600 rounded text-xs text-center font-bold bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={agregarPerfilAModalNuevo}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded text-xs cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+
+                    {modalAgregarModelo.receta.length > 0 && (
+                      <ul className="divide-y divide-gray-200 dark:divide-gray-700 text-xs bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700">
+                        {modalAgregarModelo.receta.map((r, idx) => {
+                          const mat = materiales.find((m) => m.id === r.materialId);
+                          return (
+                            <li
+                              key={`${r.materialId}_${idx}`}
+                              className="px-2.5 py-1.5 flex justify-between items-center gap-2"
+                            >
+                              <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">
+                                {mat?.nombre || r.materialId} — <strong>{r.cantidadMetros} ml/pza</strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setModalAgregarModelo({
+                                    ...modalAgregarModelo,
+                                    receta: modalAgregarModelo.receta.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="text-red-500 hover:text-red-700 font-black px-1 cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                <button
+                  type="button"
+                  onClick={() => setModalAgregarModelo(null)}
+                  className="px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-bold text-gray-600 dark:text-gray-300 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardando}
+                  className={`px-5 py-2 disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow cursor-pointer ${
+                    modalAgregarModelo.modo === 'nuevo'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  {guardando
+                    ? 'Guardando...'
+                    : modalAgregarModelo.modo === 'nuevo'
+                      ? '✨ Crear y Agregar a Obra'
+                      : '✓ Agregar Modelo a Obra'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* MODAL PARA EDITAR MODELO / CONCEPTO EN TALLER (EXCLUSIVO ADMIN) */}
