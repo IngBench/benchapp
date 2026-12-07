@@ -530,12 +530,8 @@ export default function App() {
                   puedeVerAvanceFisico={resolverSubmoduloTaller(perfilUsuario, 'tallerAvance')}
                   puedeVerMaterialesConPrecio={resolverSubmoduloTaller(perfilUsuario, 'tallerMateriales')}
                   puedeVerSeccionDestajos={resolverSubmoduloTaller(perfilUsuario, 'tallerDestajos')}
-                  puedeEditarPrecioDestajo={
-                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
-                  }
-                  puedeMarcarPagoDestajo={
-                    perfilUsuario.rol === 'Administrador' || perfilUsuario.rol === 'Administración'
-                  }
+                  puedeEditarPrecioDestajo={resolverSubmoduloTaller(perfilUsuario, 'tallerPrecios')}
+                  puedeMarcarPagoDestajo={resolverSubmoduloTaller(perfilUsuario, 'tallerPagar')}
                 />
               )}
               {activeView === 'materiales' && <CatalogoMateriales />}

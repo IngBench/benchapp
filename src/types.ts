@@ -169,7 +169,12 @@ export type ModuloApp =
     | 'reportes'
     | 'usuarios';
 
-export type SubmoduloTaller = 'tallerAvance' | 'tallerMateriales' | 'tallerDestajos';
+export type SubmoduloTaller =
+    | 'tallerAvance'
+    | 'tallerMateriales'
+    | 'tallerDestajos'
+    | 'tallerPrecios'
+    | 'tallerPagar';
 
 export interface PermisosUsuario {
     obras: boolean;
@@ -181,6 +186,8 @@ export interface PermisosUsuario {
     tallerAvance?: boolean;
     tallerMateriales?: boolean;
     tallerDestajos?: boolean;
+    tallerPrecios?: boolean;
+    tallerPagar?: boolean;
     catalogo: boolean;
     materiales: boolean;
     maquinaria?: boolean;
@@ -197,6 +204,8 @@ export const SUBMODULOS_TALLER: {
     { id: 'tallerAvance', nombre: '1. Avance Físico, Pintura y Montaje', nombreCorto: 'Avance', icono: '🔧' },
     { id: 'tallerMateriales', nombre: '2. Materiales Consolidados y Precios', nombreCorto: 'Mat.$', icono: '🔩' },
     { id: 'tallerDestajos', nombre: '3. Liquidación de Destajos Semanal', nombreCorto: 'Destajos', icono: '💰' },
+    { id: 'tallerPrecios', nombre: 'Editar Precios de Destajo', nombreCorto: 'Precios', icono: '✏️' },
+    { id: 'tallerPagar', nombre: 'Autorizar / Pagar Destajos', nombreCorto: 'Pagar', icono: '✅' },
 ];
 
 export function resolverSubmoduloTaller(
@@ -211,6 +220,9 @@ export function resolverSubmoduloTaller(
     if (sub === 'tallerMateriales') return usuario.rol === 'Administración';
     if (sub === 'tallerDestajos') {
         return usuario.rol === 'Administración' || usuario.rol === 'Administrador de Taller';
+    }
+    if (sub === 'tallerPrecios' || sub === 'tallerPagar') {
+        return usuario.rol === 'Administración';
     }
     return false;
 }
@@ -257,6 +269,8 @@ export const PERMISOS_DEFAULT: PermisosUsuario = {
     tallerAvance: false,
     tallerMateriales: false,
     tallerDestajos: false,
+    tallerPrecios: false,
+    tallerPagar: false,
     catalogo: false,
     materiales: false,
     maquinaria: false,
@@ -273,6 +287,8 @@ export const PERMISOS_ADMIN: PermisosUsuario = {
     tallerAvance: true,
     tallerMateriales: true,
     tallerDestajos: true,
+    tallerPrecios: true,
+    tallerPagar: true,
     catalogo: true,
     materiales: true,
     maquinaria: true,
