@@ -2,6 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Machine, Operator, MachineryLocation, DailyLog, MaintenanceLog } from '../types';
+import {
+  leerHojasExcel,
+  parsearExcelMaquinaria,
+  type HojaExcelInfo,
+  type RegistroExcelPreview,
+} from '../utils/machineryExcelImporter';
+import { getErrorMessage } from '../utils/errors';
 export type { Machine, Operator, MachineryLocation, DailyLog, MaintenanceLog };
 
 const DEFAULT_LOCATIONS: MachineryLocation[] = [
@@ -786,6 +793,188 @@ export const MachineryControl: React.FC = () => {
   };
 
   // ============================================================================
+  // IMPORTADOR MASIVO DESDE EXCEL (.xlsx — PESTAÑAS POR MES, MÁQUINAS HACIA ABAJO)
+  // ============================================================================
+  const [modalImportExcel, setModalImportExcel] = useState(false);
+  const [excelFileName, setExcelFileName] = useState('');
+  const [excelBuffer, setExcelBuffer] = useState<ArrayBuffer | null>(null);
+  const [excelHojas, setExcelHojas] = useState<HojaExcelInfo[]>([]);
+  const [excelHojasSel, setExcelHojasSel] = useState<string[]>([]);
+  const [excelAnio, setExcelAnio] = useState<number>(new Date().getFullYear());
+  const [excelPreview, setExcelPreview] = useState<RegistroExcelPreview[]>([]);
+  const [excelCargando, setExcelCargando] = useState(false);
+  const [excelImportando, setExcelImportando] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
+  const [excelExito, setExcelExito] = useState<string | null>(null);
+
+  const abrirModalImportExcel = () => {
+    setModalImportExcel(true);
+    setExcelError(null);
+    setExcelExito(null);
+  };
+
+  const reprocesarPreviewExcel = async (
+    buffer: ArrayBuffer,
+    hojasSel: string[],
+    anio: number
+  ) => {
+    if (hojasSel.length === 0) {
+      setExcelPreview([]);
+      return;
+    }
+    setExcelCargando(true);
+    setExcelError(null);
+    try {
+      const registros = await parsearExcelMaquinaria({
+        buffer,
+        hojasSeleccionadas: hojasSel,
+        anioDefault: anio,
+        machines,
+        operators,
+        locations,
+        existingLogs: dailyLogs,
+      });
+      setExcelPreview(registros);
+    } catch (err: unknown) {
+      console.error('Error al leer Excel de maquinaria:', err);
+      setExcelError(getErrorMessage(err, 'No se pudo procesar el archivo de Excel.'));
+    } finally {
+      setExcelCargando(false);
+    }
+  };
+
+  const handleSeleccionarArchivoExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExcelFileName(file.name);
+    setExcelCargando(true);
+    setExcelError(null);
+    setExcelExito(null);
+    try {
+      const { buffer, hojas } = await leerHojasExcel(file);
+      setExcelBuffer(buffer);
+      setExcelHojas(hojas);
+      const hojasMesValidas = hojas.filter((h) => h.mes !== null).map((h) => h.nombre);
+      setExcelHojasSel(hojasMesValidas);
+      if (hojasMesValidas.length === 0) {
+        setExcelPreview([]);
+        setExcelError(
+          'No se detectaron pestañas con nombre de mes (ej. MAYO, JUNIO, JULIO...). Verifica los nombres de las pestañas del archivo.'
+        );
+      } else {
+        await reprocesarPreviewExcel(buffer, hojasMesValidas, excelAnio);
+      }
+    } catch (err: unknown) {
+      console.error('Error al abrir archivo Excel:', err);
+      setExcelError(getErrorMessage(err, 'Error al abrir el archivo de Excel.'));
+    } finally {
+      setExcelCargando(false);
+      e.target.value = '';
+    }
+  };
+
+  const toggleHojaExcel = async (nombreHoja: string) => {
+    if (!excelBuffer) return;
+    const nuevas = excelHojasSel.includes(nombreHoja)
+      ? excelHojasSel.filter((h) => h !== nombreHoja)
+      : [...excelHojasSel, nombreHoja];
+    setExcelHojasSel(nuevas);
+    await reprocesarPreviewExcel(excelBuffer, nuevas, excelAnio);
+  };
+
+  const cambiarAnioExcel = async (nuevoAnio: number) => {
+    setExcelAnio(nuevoAnio);
+    if (excelBuffer && excelHojasSel.length > 0) {
+      await reprocesarPreviewExcel(excelBuffer, excelHojasSel, nuevoAnio);
+    }
+  };
+
+  const handleConfirmarImportacionExcel = async () => {
+    const aImportar = excelPreview.filter((r) => r.seleccionado && !r.maquinaNoEncontrada);
+    if (aImportar.length === 0) {
+      setExcelError('No hay registros válidos seleccionados para importar.');
+      return;
+    }
+
+    setExcelImportando(true);
+    setExcelError(null);
+    setExcelExito(null);
+
+    try {
+      const nowISO = new Date().toISOString();
+      const maxHorometroPorMaquina = new Map<string, number>();
+
+      // Dividir en lotes de máximo 400 escrituras por writeBatch (límite Firestore: 500)
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < aImportar.length; i += CHUNK_SIZE) {
+        const chunk = aImportar.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+
+        chunk.forEach((item, idx) => {
+          const newLogId = `log-xls-${Date.now()}-${i + idx}-${Math.random().toString(36).slice(2, 6)}`;
+          const newLog: DailyLog = {
+            id: newLogId,
+            date: item.date,
+            locationId: item.locationId,
+            locationName: item.locationName,
+            machineId: item.machineId,
+            machineName: item.machineName,
+            operatorId: item.operatorId,
+            operatorName: item.operatorName,
+            ticketNumber: item.ticketNumber,
+            fuelLiters: item.fuelLiters,
+            initialHours: item.initialHours,
+            finalHours: item.finalHours,
+            hoursWorked: item.hoursWorked,
+            extraHours: item.extraHours,
+            billingNotes: item.billingNotes,
+            createdAt: nowISO,
+          };
+          batch.set(doc(db, 'maquinaria_registros', newLogId), newLog);
+
+          const prevMax = maxHorometroPorMaquina.get(item.machineId) || 0;
+          if (item.finalHours > prevMax) {
+            maxHorometroPorMaquina.set(item.machineId, item.finalHours);
+          }
+        });
+
+        await batch.commit();
+      }
+
+      // Actualizar currentHours de las máquinas cuyo horómetro final importado sea mayor al actual
+      const batchEquipos = writeBatch(db);
+      let equiposActualizados = 0;
+      maxHorometroPorMaquina.forEach((maxHoras, machineId) => {
+        const mach = machines.find((m) => m.id === machineId);
+        if (mach && maxHoras > (mach.currentHours || 0)) {
+          batchEquipos.update(doc(db, 'maquinaria_equipos', machineId), {
+            currentHours: maxHoras,
+          });
+          equiposActualizados++;
+        }
+      });
+      if (equiposActualizados > 0) {
+        await batchEquipos.commit();
+      }
+
+      setExcelExito(
+        `¡Importación exitosa! Se guardaron ${aImportar.length} registros diarios en la nube` +
+          (equiposActualizados > 0
+            ? ` y se actualizó el horómetro actual de ${equiposActualizados} máquina(s).`
+            : '.')
+      );
+      setExcelPreview((prev) =>
+        prev.map((r) => (r.seleccionado && !r.maquinaNoEncontrada ? { ...r, esDuplicado: true, seleccionado: false } : r))
+      );
+    } catch (err: unknown) {
+      console.error('Error al importar registros de maquinaria desde Excel:', err);
+      setExcelError(getErrorMessage(err, 'No se pudieron guardar los registros importados en Firestore.'));
+    } finally {
+      setExcelImportando(false);
+    }
+  };
+
+  // ============================================================================
   // DASHBOARD DE RENDIMIENTO
   // ============================================================================
   const selectedDashMachine = machines.find((m) => m.id === dashboardMachineId) || machines[0];
@@ -901,6 +1090,15 @@ export const MachineryControl: React.FC = () => {
           >
             <span>📍</span>
             <span>Base Ubicaciones ({locations.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={abrirModalImportExcel}
+            className="px-3 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm border border-emerald-500/50"
+            title="Importar registros diarios masivamente desde tu archivo de Excel (.xlsx)"
+          >
+            <span>📥</span>
+            <span>Importar Excel</span>
           </button>
         </div>
       </div>
@@ -2186,6 +2384,312 @@ export const MachineryControl: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* ==================================================================== */}
+      {/* MODAL: IMPORTAR REGISTROS DE MAQUINARIA DESDE EXCEL (.xlsx)          */}
+      {/* ==================================================================== */}
+      {modalImportExcel && (
+        <div
+          onClick={() => !excelImportando && setModalImportExcel(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-gray-900 border border-gray-700 rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden text-white"
+          >
+            {/* Cabecera del Modal */}
+            <div className="p-4 sm:p-5 bg-gray-950/80 border-b border-gray-800 flex items-center justify-between gap-3">
+              <div>
+                <h4 className="text-base sm:text-lg font-black flex items-center gap-2 text-white">
+                  <span>📥</span> Importar Bitácora de Maquinaria desde Excel (.xlsx)
+                </h4>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Lee automáticamente pestañas por mes (MAYO, JUNIO...) con bloques de cada máquina hacia abajo (horómetros, litros, vales y notas).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={excelImportando}
+                onClick={() => setModalImportExcel(false)}
+                className="text-gray-400 hover:text-white font-bold text-lg px-2 py-1 rounded-lg hover:bg-gray-800 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Controles: Archivo + Año + Pestañas */}
+            <div className="p-4 bg-gray-900 border-b border-gray-800 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-4 py-2.5 rounded-xl shadow cursor-pointer transition-colors">
+                  <span>📂</span>
+                  <span>{excelFileName ? 'Cambiar archivo Excel' : 'Seleccionar archivo Excel (.xlsx)'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls"
+                    onChange={handleSeleccionarArchivoExcel}
+                    className="hidden"
+                  />
+                </label>
+
+                {excelFileName && (
+                  <span className="text-xs font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-700/60 px-3 py-1.5 rounded-lg">
+                    📄 {excelFileName}
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <label className="text-xs font-bold text-gray-300">Año:</label>
+                  <select
+                    value={excelAnio}
+                    onChange={(e) => cambiarAnioExcel(Number(e.target.value))}
+                    className="bg-gray-800 border border-gray-700 text-white text-xs font-black px-3 py-2 rounded-lg"
+                  >
+                    {[2024, 2025, 2026, 2027, 2028].map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Pestañas detectadas */}
+              {excelHojas.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-gray-400 mr-1">Pestañas (Meses):</span>
+                  {excelHojas.map((h) => {
+                    const activa = excelHojasSel.includes(h.nombre);
+                    const valida = h.mes !== null;
+                    return (
+                      <button
+                        key={h.nombre}
+                        type="button"
+                        disabled={!valida || excelCargando}
+                        onClick={() => toggleHojaExcel(h.nombre)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                          !valida
+                            ? 'bg-gray-800/50 text-gray-600 border-gray-800 cursor-not-allowed'
+                            : activa
+                              ? 'bg-blue-600 text-white border-blue-500 shadow-sm cursor-pointer'
+                              : 'bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700 cursor-pointer'
+                        }`}
+                        title={
+                          valida
+                            ? `${activa ? 'Ocultar' : 'Incluir'} pestaña ${h.nombre}`
+                            : 'Esta pestaña no tiene nombre de mes reconocible'
+                        }
+                      >
+                        {activa ? '✓ ' : ''}
+                        {h.nombre}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {excelError && (
+                <div className="bg-red-950/70 border border-red-700 text-red-200 px-3.5 py-2.5 rounded-xl text-xs font-bold">
+                  ⚠️ {excelError}
+                </div>
+              )}
+              {excelExito && (
+                <div className="bg-emerald-950/70 border border-emerald-700 text-emerald-200 px-3.5 py-2.5 rounded-xl text-xs font-bold">
+                  ✓ {excelExito}
+                </div>
+              )}
+            </div>
+
+            {/* Vista Previa de Registros Detectados */}
+            <div className="flex-1 overflow-auto p-4 space-y-3">
+              {excelCargando ? (
+                <div className="py-16 text-center text-gray-400 text-sm font-bold">
+                  ⏳ Leyendo y procesando pestañas de Excel...
+                </div>
+              ) : excelPreview.length === 0 ? (
+                <div className="py-14 text-center text-gray-400 text-xs space-y-1">
+                  <p className="text-sm font-bold text-gray-300">
+                    {excelFileName
+                      ? 'No se encontraron registros diarios con datos en las pestañas seleccionadas.'
+                      : 'Selecciona tu archivo de Excel (.xlsx) arriba para ver la vista previa de todos los registros.'}
+                  </p>
+                  <p>
+                    Se omiten automáticamente los días vacíos y se marcan los días que ya existan en la nube para evitar duplicados.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Barra resumen + selección masiva */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="bg-blue-950/80 border border-blue-700 text-blue-200 px-2.5 py-1 rounded-lg font-bold">
+                        📋 Detectados: {excelPreview.length}
+                      </span>
+                      <span className="bg-emerald-950/80 border border-emerald-700 text-emerald-200 px-2.5 py-1 rounded-lg font-bold">
+                        ✓ Seleccionados: {excelPreview.filter((r) => r.seleccionado && !r.maquinaNoEncontrada).length}
+                      </span>
+                      {excelPreview.some((r) => r.esDuplicado) && (
+                        <span className="bg-amber-950/80 border border-amber-700 text-amber-200 px-2.5 py-1 rounded-lg font-bold">
+                          🔁 Ya en nube (omitidos): {excelPreview.filter((r) => r.esDuplicado).length}
+                        </span>
+                      )}
+                      {excelPreview.some((r) => r.maquinaNoEncontrada) && (
+                        <span className="bg-red-950/80 border border-red-700 text-red-200 px-2.5 py-1 rounded-lg font-bold">
+                          ⚠️ Máquina no registrada: {excelPreview.filter((r) => r.maquinaNoEncontrada).length}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExcelPreview((prev) =>
+                            prev.map((r) => ({ ...r, seleccionado: !r.esDuplicado && !r.maquinaNoEncontrada }))
+                          )
+                        }
+                        className="text-[11px] font-bold text-blue-300 hover:text-blue-200 underline cursor-pointer"
+                      >
+                        Seleccionar nuevos
+                      </button>
+                      <span className="text-gray-600">|</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExcelPreview((prev) => prev.map((r) => ({ ...r, seleccionado: false })))
+                        }
+                        className="text-[11px] font-bold text-gray-400 hover:text-gray-200 underline cursor-pointer"
+                      >
+                        Deseleccionar todos
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tabla de Vista Previa */}
+                  <div className="overflow-x-auto rounded-xl border border-gray-800">
+                    <table className="w-full text-left text-[11px] whitespace-nowrap">
+                      <thead className="bg-gray-950 text-gray-300 sticky top-0 z-10 border-b border-gray-800">
+                        <tr>
+                          <th className="p-2 text-center w-8">✓</th>
+                          <th className="p-2">Fecha</th>
+                          <th className="p-2">Máquina</th>
+                          <th className="p-2">Ubicación</th>
+                          <th className="p-2">Operador</th>
+                          <th className="p-2 text-center"># Vale</th>
+                          <th className="p-2 text-right">Litros</th>
+                          <th className="p-2 text-right">Horóm. Ini → Fin</th>
+                          <th className="p-2 text-right text-blue-300">Horas</th>
+                          <th className="p-2 text-right text-amber-300">Extras</th>
+                          <th className="p-2">Notas</th>
+                          <th className="p-2 text-center">Estado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-800/80">
+                        {excelPreview.map((r) => (
+                          <tr
+                            key={r.tempId}
+                            className={
+                              r.maquinaNoEncontrada
+                                ? 'bg-red-950/30 text-red-200'
+                                : r.esDuplicado
+                                  ? 'bg-amber-950/20 text-gray-400'
+                                  : r.seleccionado
+                                    ? 'bg-gray-900 hover:bg-gray-800/70'
+                                    : 'bg-gray-900/50 text-gray-500'
+                            }
+                          >
+                            <td className="p-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={r.seleccionado}
+                                disabled={r.maquinaNoEncontrada}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setExcelPreview((prev) =>
+                                    prev.map((item) =>
+                                      item.tempId === r.tempId ? { ...item, seleccionado: checked } : item
+                                    )
+                                  );
+                                }}
+                                className="rounded cursor-pointer"
+                              />
+                            </td>
+                            <td className="p-2 font-mono font-bold text-gray-200">{r.date}</td>
+                            <td className="p-2 font-bold text-white">{r.machineName}</td>
+                            <td className="p-2 text-gray-300">{r.locationName}</td>
+                            <td className="p-2 text-gray-300">{r.operatorName}</td>
+                            <td className="p-2 text-center font-mono text-gray-300">{r.ticketNumber || '—'}</td>
+                            <td className="p-2 text-right font-bold text-cyan-300">
+                              {r.fuelLiters > 0 ? `${r.fuelLiters} L` : '0'}
+                            </td>
+                            <td className="p-2 text-right font-mono text-gray-300">
+                              {r.initialHours.toFixed(1)} → {r.finalHours.toFixed(1)}
+                            </td>
+                            <td className="p-2 text-right font-black text-blue-300">
+                              {r.hoursWorked.toFixed(1)} h
+                            </td>
+                            <td className="p-2 text-right font-black text-amber-300">
+                              {r.extraHours > 0 ? `${r.extraHours} h` : '—'}
+                            </td>
+                            <td className="p-2 max-w-[200px] truncate text-gray-300" title={r.billingNotes}>
+                              {r.billingNotes || '—'}
+                            </td>
+                            <td className="p-2 text-center">
+                              {r.maquinaNoEncontrada ? (
+                                <span className="px-1.5 py-0.5 rounded bg-red-900/80 text-red-200 text-[10px] font-bold">
+                                  Sin máquina #{r.machineNumber}
+                                </span>
+                              ) : r.esDuplicado ? (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-900/70 text-amber-200 text-[10px] font-bold">
+                                  Duplicado
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-900/70 text-emerald-200 text-[10px] font-bold">
+                                  Listo
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Pie del Modal */}
+            <div className="p-4 bg-gray-950/80 border-t border-gray-800 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[11px] text-gray-400">
+                Al importar, se actualizará automáticamente el horómetro actual de cada máquina al máximo horómetro final importado.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={excelImportando}
+                  onClick={() => setModalImportExcel(false)}
+                  className="px-4 py-2 border border-gray-700 rounded-xl text-xs font-bold text-gray-300 hover:bg-gray-800 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    excelImportando ||
+                    excelCargando ||
+                    excelPreview.filter((r) => r.seleccionado && !r.maquinaNoEncontrada).length === 0
+                  }
+                  onClick={handleConfirmarImportacionExcel}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-black rounded-xl text-xs shadow-lg cursor-pointer transition-colors"
+                >
+                  {excelImportando
+                    ? '⏳ Importando a la Nube...'
+                    : `💾 Importar ${excelPreview.filter((r) => r.seleccionado && !r.maquinaNoEncontrada).length} Registros a la Nube`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

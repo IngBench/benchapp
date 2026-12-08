@@ -24,6 +24,9 @@ export const Reportes: React.FC = () => {
   const [filtroMaquinaId, setFiltroMaquinaId] = useState<string>('all');
   const [filtroUbicacionId, setFiltroUbicacionId] = useState<string>('all');
   const [filtroOperadorId, setFiltroOperadorId] = useState<string>('all');
+  const [soloMaquinasActivas, setSoloMaquinasActivas] = useState<boolean>(false);
+  const [mesSeleccionado, setMesSeleccionado] = useState<string>(String(new Date().getMonth() + 1)); // 'all' | '1'..'12'
+  const [anioSeleccionado, setAnioSeleccionado] = useState<number>(new Date().getFullYear());
 
   // Rango de fechas
   const todayStr = new Date().toISOString().split('T')[0];
@@ -109,6 +112,27 @@ export const Reportes: React.FC = () => {
     return () => unsubLogs();
   }, [fechaDesde, fechaHasta]);
 
+  // Aplicar filtro directo por Mes + Año (súper claro para vista ejecutiva)
+  const aplicarMesYAnio = (mesVal: string, anioVal: number) => {
+    setMesSeleccionado(mesVal);
+    setAnioSeleccionado(anioVal);
+    if (mesVal === 'all') {
+      setPeriodoPreset('personalizado');
+      setFechaDesde(`${anioVal}-01-01`);
+      setFechaHasta(`${anioVal}-12-31`);
+      setAgrupacion('mes');
+    } else {
+      const mesNum = Number(mesVal);
+      const ultimoDia = new Date(anioVal, mesNum, 0).getDate();
+      const mm = String(mesNum).padStart(2, '0');
+      const dd = String(ultimoDia).padStart(2, '0');
+      setPeriodoPreset('mes');
+      setFechaDesde(`${anioVal}-${mm}-01`);
+      setFechaHasta(`${anioVal}-${mm}-${dd}`);
+      setAgrupacion('semana');
+    }
+  };
+
   // Actualizar fechas al cambiar el preset
   const aplicarPreset = (preset: PeriodoPreset) => {
     setPeriodoPreset(preset);
@@ -128,10 +152,10 @@ export const Reportes: React.FC = () => {
       setFechaHasta(new Date().toISOString().split('T')[0]);
       setAgrupacion('dia');
     } else if (preset === 'mes') {
-      const primero = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-      setFechaDesde(primero.toISOString().split('T')[0]);
-      setFechaHasta(new Date().toISOString().split('T')[0]);
-      setAgrupacion('dia');
+      const m = hoy.getMonth() + 1;
+      const a = hoy.getFullYear();
+      aplicarMesYAnio(String(m), a);
+      return;
     } else if (preset === 'ultimos30') {
       const d = new Date();
       d.setDate(d.getDate() - 30);
@@ -139,6 +163,7 @@ export const Reportes: React.FC = () => {
       setFechaHasta(todayStr);
       setAgrupacion('semana');
     } else if (preset === 'historico') {
+      setMesSeleccionado('all');
       setFechaDesde('2020-01-01');
       setFechaHasta(todayStr);
       setAgrupacion('mes');
@@ -421,6 +446,50 @@ export const Reportes: React.FC = () => {
   };
 
   const maquinaSeleccionadaObj = machines.find((m) => m.id === filtroMaquinaId);
+  const ubicacionSeleccionadaObj = locations.find((l) => l.id === filtroUbicacionId);
+  const operadorSeleccionadoObj = operators.find((op) => op.id === filtroOperadorId);
+
+  // Formatear YYYY-MM-DD a texto legible en español (ej. "1 de mayo de 2026")
+  const formatearFechaLarga = (iso: string): string => {
+    if (!iso) return '';
+    const partes = iso.split('-').map(Number);
+    if (partes.length !== 3 || partes.some(Number.isNaN)) return iso;
+    const meses = [
+      'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+      'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+    ];
+    return `${partes[2]} de ${meses[partes[1] - 1] || ''} de ${partes[0]}`;
+  };
+
+  // Resumen mensual dedicado para la impresión PDF (orden cronológico, 100% sin recortes)
+  const resumenMensualPDF = useMemo(() => {
+    const mesesNom = [
+      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+    ];
+    const map = new Map<
+      string,
+      { clave: string; label: string; horas: number; extras: number; combustible: number; vales: number }
+    >();
+    logsFiltrados.forEach((l) => {
+      if (!l.date || l.date.length < 7) return;
+      const clave = l.date.slice(0, 7); // YYYY-MM
+      const [y, m] = clave.split('-').map(Number);
+      const label = `${mesesNom[(m || 1) - 1] || clave} ${y}`;
+      const actual = map.get(clave) || { clave, label, horas: 0, extras: 0, combustible: 0, vales: 0 };
+      actual.horas += l.hoursWorked || 0;
+      actual.extras += l.extraHours || 0;
+      actual.combustible += l.fuelLiters || 0;
+      actual.vales += 1;
+      map.set(clave, actual);
+    });
+    return Array.from(map.values())
+      .map((item) => ({
+        ...item,
+        rendimiento: item.horas > 0 ? item.combustible / item.horas : 0,
+      }))
+      .sort((a, b) => a.clave.localeCompare(b.clave));
+  }, [logsFiltrados]);
 
   return (
     <div className="space-y-6 text-gray-900 print:text-black">
@@ -530,24 +599,58 @@ export const Reportes: React.FC = () => {
       </div>
 
       {/* ======================================================================== */}
-      {/* CABECERA EXCLUSIVA PARA IMPRESIÓN (MEMBRETE OFICIAL) */}
+      {/* CABECERA EXCLUSIVA PARA IMPRESIÓN (MEMBRETE OFICIAL + EQUIPO + PERÍODO) */}
       {/* ======================================================================== */}
-      <div className="hidden print:block border-b-2 border-gray-800 pb-4 mb-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <img src="/logo.jpeg" alt="Bench Ingeniería" className="h-14 object-contain" />
-            <div>
-              <h1 className="text-xl font-black uppercase tracking-wide text-gray-900">
+      <div className="hidden print:block space-y-3 mb-4">
+        <div className="flex items-center justify-between border-b-2 border-gray-800 pb-3 gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <img src="/logo.jpeg" alt="Bench Ingeniería" className="h-12 object-contain flex-shrink-0" />
+            <div className="min-w-0">
+              <h1 className="text-lg font-black uppercase tracking-wide text-gray-900 leading-tight">
                 Ingeniería Bench S.A. de C.V.
               </h1>
-              <p className="text-xs text-gray-600 font-semibold">
-                ERP Ingeniería y Herrería • Reporte Oficial de Rendimiento y Maquinaria
+              <p className="text-[11px] text-gray-600 font-semibold">
+                Reporte Ejecutivo de Rendimiento y Consumo de Maquinaria
               </p>
             </div>
           </div>
-          <div className="text-right text-xs">
-            <p className="font-bold text-gray-800">Fecha de emisión: {new Date().toLocaleDateString('es-MX')}</p>
-            <p className="text-gray-500">Período: {fechaDesde} al {fechaHasta}</p>
+          <div className="text-right text-[11px] flex-shrink-0">
+            <p className="font-bold text-gray-700">Emitido: {new Date().toLocaleDateString('es-MX')}</p>
+          </div>
+        </div>
+
+        {/* BLOQUE DESTACADO: 1. MÁQUINA(S) Y 2. PERÍODO DEL REPORTE */}
+        <div className="grid grid-cols-2 gap-3 bg-gray-100 border border-gray-300 rounded-xl p-3">
+          <div>
+            <span className="block text-[10px] font-black uppercase tracking-wider text-gray-500">
+              Equipo / Maquinaria
+            </span>
+            <p className="text-sm font-black text-gray-900 leading-snug mt-0.5">
+              {maquinaSeleccionadaObj
+                ? `Máquina ${maquinaSeleccionadaObj.numero} — ${maquinaSeleccionadaObj.marca} ${maquinaSeleccionadaObj.modelo}${maquinaSeleccionadaObj.anio ? ` (${maquinaSeleccionadaObj.anio})` : ''}`
+                : `Todas las Máquinas (${kpis.maquinasActivas} con actividad de ${machines.length})`}
+            </p>
+            {maquinaSeleccionadaObj && (
+              <p className="text-[10px] text-gray-600 mt-0.5">
+                {maquinaSeleccionadaObj.type}
+                {maquinaSeleccionadaObj.name ? ` • Serie/Alias: ${maquinaSeleccionadaObj.name}` : ''}
+              </p>
+            )}
+          </div>
+          <div className="border-l border-gray-300 pl-3">
+            <span className="block text-[10px] font-black uppercase tracking-wider text-gray-500">
+              Período del Reporte
+            </span>
+            <p className="text-sm font-black text-blue-900 leading-snug mt-0.5">
+              Del {formatearFechaLarga(fechaDesde)} al {formatearFechaLarga(fechaHasta)}
+            </p>
+            {(ubicacionSeleccionadaObj || operadorSeleccionadoObj) && (
+              <p className="text-[10px] text-gray-600 mt-0.5">
+                {ubicacionSeleccionadaObj ? `Ubicación: ${ubicacionSeleccionadaObj.name}` : ''}
+                {ubicacionSeleccionadaObj && operadorSeleccionadoObj ? ' • ' : ''}
+                {operadorSeleccionadoObj ? `Operador: ${operadorSeleccionadoObj.name}` : ''}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -636,17 +739,57 @@ export const Reportes: React.FC = () => {
               </div>
             </div>
 
-            {/* FILA 2: SELECTORES DE MÁQUINA, UBICACIÓN, OPERADOR Y FECHAS */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            {/* FILA 2: SELECTORES PRINCIPALES (MES, AÑO, MÁQUINA, UBICACIÓN, OPERADOR Y FECHAS) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+              {/* SELECTOR DIRECTO DE MES */}
+              <div>
+                <label className="block font-bold text-blue-800 mb-1">🗓️ Mes</label>
+                <select
+                  value={mesSeleccionado}
+                  onChange={(e) => aplicarMesYAnio(e.target.value, anioSeleccionado)}
+                  className="w-full p-2 border border-blue-300 rounded-lg bg-blue-50/70 text-blue-950 font-black focus:bg-white focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="all">📅 Todo el Año ({anioSeleccionado})</option>
+                  <option value="1">Enero</option>
+                  <option value="2">Febrero</option>
+                  <option value="3">Marzo</option>
+                  <option value="4">Abril</option>
+                  <option value="5">Mayo</option>
+                  <option value="6">Junio</option>
+                  <option value="7">Julio</option>
+                  <option value="8">Agosto</option>
+                  <option value="9">Septiembre</option>
+                  <option value="10">Octubre</option>
+                  <option value="11">Noviembre</option>
+                  <option value="12">Diciembre</option>
+                </select>
+              </div>
+
+              {/* SELECTOR DE AÑO */}
+              <div>
+                <label className="block font-bold text-blue-800 mb-1">Año</label>
+                <select
+                  value={anioSeleccionado}
+                  onChange={(e) => aplicarMesYAnio(mesSeleccionado, Number(e.target.value))}
+                  className="w-full p-2 border border-blue-300 rounded-lg bg-blue-50/70 text-blue-950 font-black focus:bg-white focus:ring-2 focus:ring-blue-500"
+                >
+                  {[2024, 2025, 2026, 2027, 2028].map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {/* FILTRO MÁQUINA */}
               <div>
-                <label className="block font-bold text-gray-700 mb-1">Máquina</label>
+                <label className="block font-bold text-gray-700 mb-1">🚜 Máquina</label>
                 <select
                   value={filtroMaquinaId}
                   onChange={(e) => setFiltroMaquinaId(e.target.value)}
                   className="w-full p-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-900 font-bold focus:bg-white focus:ring-2 focus:ring-blue-500"
                 >
-                  <option value="all">🚜 Todas las Máquinas ({machines.length})</option>
+                  <option value="all">Todas las Máquinas ({machines.length})</option>
                   {machines.map((m) => (
                     <option key={m.id} value={m.id}>
                       Máquina {m.numero} - {m.marca} {m.modelo}
@@ -689,40 +832,40 @@ export const Reportes: React.FC = () => {
                 </select>
               </div>
 
-              {/* FECHA DESDE */}
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Fecha Desde</label>
-                <input
-                  type="date"
-                  value={fechaDesde}
-                  onChange={(e) => {
-                    setFechaDesde(e.target.value);
-                    setPeriodoPreset('personalizado');
-                  }}
-                  className="w-full p-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-900 font-medium focus:bg-white focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              {/* FECHA HASTA */}
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Fecha Hasta</label>
-                <input
-                  type="date"
-                  value={fechaHasta}
-                  onChange={(e) => {
-                    setFechaHasta(e.target.value);
-                    setPeriodoPreset('personalizado');
-                  }}
-                  className="w-full p-2 border border-gray-300 rounded-lg bg-gray-50 text-gray-900 font-medium focus:bg-white focus:ring-2 focus:ring-blue-500"
-                />
+              {/* RANGO DE FECHAS PERSONALIZADO */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block font-bold text-gray-500 mb-1 text-[10px]">Desde</label>
+                  <input
+                    type="date"
+                    value={fechaDesde}
+                    onChange={(e) => {
+                      setFechaDesde(e.target.value);
+                      setPeriodoPreset('personalizado');
+                    }}
+                    className="w-full p-1.5 border border-gray-300 rounded-lg bg-gray-50 text-gray-900 font-medium text-[11px] focus:bg-white focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-500 mb-1 text-[10px]">Hasta</label>
+                  <input
+                    type="date"
+                    value={fechaHasta}
+                    onChange={(e) => {
+                      setFechaHasta(e.target.value);
+                      setPeriodoPreset('personalizado');
+                    }}
+                    className="w-full p-1.5 border border-gray-300 rounded-lg bg-gray-50 text-gray-900 font-medium text-[11px] focus:bg-white focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
               </div>
             </div>
           </div>
 
           {/* ==================================================================== */}
-          {/* TARJETAS EJECUTIVAS DE KPIS GLOBALES */}
+          {/* TARJETAS EJECUTIVAS DE KPIS GLOBALES (2x2 PERFECTO EN PDF) */}
           {/* ==================================================================== */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 print:grid-cols-2 gap-3">
             {/* HORAS TRABAJADAS TOTALES */}
             <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-200">
               <div className="flex items-center justify-between text-gray-500 text-xs font-bold mb-1">
@@ -783,8 +926,8 @@ export const Reportes: React.FC = () => {
               </p>
             </div>
 
-            {/* MÁQUINAS EN OPERACIÓN */}
-            <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-200">
+            {/* MÁQUINAS EN OPERACIÓN (SOLO PANTALLA PARA MANTENER 2x2 LIMPIO EN PDF) */}
+            <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-200 print:hidden">
               <div className="flex items-center justify-between text-gray-500 text-xs font-bold mb-1">
                 <span>MÁQUINAS ACTIVAS</span>
                 <span className="text-base">🚜</span>
@@ -800,9 +943,9 @@ export const Reportes: React.FC = () => {
           </div>
 
           {/* ==================================================================== */}
-          {/* TABLA COMPARATIVA: CONSUMO Y RENDIMIENTO POR MÁQUINA */}
+          {/* TABLA COMPARATIVA: CONSUMO Y RENDIMIENTO POR MÁQUINA (SOLO PANTALLA) */}
           {/* ==================================================================== */}
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden print:hidden">
             <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-extrabold text-base text-gray-900 flex items-center gap-2">
@@ -812,11 +955,27 @@ export const Reportes: React.FC = () => {
                   Desglose de horas trabajadas, combustible cargado y eficiencia (Litros/Hora) de cada equipo.
                 </p>
               </div>
-              {maquinaSeleccionadaObj && (
-                <span className="bg-blue-100 text-blue-800 text-xs font-bold px-3 py-1 rounded-full border border-blue-200">
-                  Filtro: Máquina {maquinaSeleccionadaObj.numero} ({maquinaSeleccionadaObj.marca} {maquinaSeleccionadaObj.modelo})
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 px-3 py-1.5 rounded-lg cursor-pointer transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={soloMaquinasActivas}
+                    onChange={(e) => setSoloMaquinasActivas(e.target.checked)}
+                    className="rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Solo máquinas con actividad</span>
+                </label>
+                {maquinaSeleccionadaObj && (
+                  <button
+                    type="button"
+                    onClick={() => setFiltroMaquinaId('all')}
+                    className="bg-blue-100 hover:bg-blue-200 text-blue-800 text-xs font-bold px-3 py-1.5 rounded-full border border-blue-200 cursor-pointer"
+                    title="Clic para volver a ver todas las máquinas"
+                  >
+                    Filtro: Máquina {maquinaSeleccionadaObj.numero} ({maquinaSeleccionadaObj.marca} {maquinaSeleccionadaObj.modelo}) ✕
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -835,17 +994,24 @@ export const Reportes: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {resumenPorMaquina.length === 0 ? (
+                  {resumenPorMaquina.filter((it) => !soloMaquinasActivas || it.horas > 0 || it.combustible > 0 || it.vales > 0).length === 0 ? (
                     <tr>
                       <td colSpan={9} className="p-8 text-center text-gray-400 italic">
-                        No hay máquinas registradas en el catálogo.
+                        No hay máquinas con actividad para los filtros seleccionados.
                       </td>
                     </tr>
                   ) : (
-                    resumenPorMaquina.map((item) => {
+                    resumenPorMaquina
+                      .filter((it) => !soloMaquinasActivas || it.horas > 0 || it.combustible > 0 || it.vales > 0)
+                      .map((item) => {
                       const m = item.machine;
                       return (
-                        <tr key={m.id} className="hover:bg-gray-50/80 transition-colors">
+                        <tr
+                          key={m.id}
+                          onClick={() => setFiltroMaquinaId(filtroMaquinaId === m.id ? 'all' : m.id)}
+                          className="hover:bg-blue-50/50 transition-colors cursor-pointer"
+                          title="Haz clic para filtrar solo esta máquina (o volver a ver todas)"
+                        >
                           <td className="p-3.5 font-bold text-gray-900 flex items-center gap-2">
                             <span className="bg-gray-900 text-white w-6 h-6 rounded-md flex items-center justify-center font-black text-[11px]">
                               {m.numero || '#'}
@@ -921,9 +1087,9 @@ export const Reportes: React.FC = () => {
           </div>
 
           {/* ==================================================================== */}
-          {/* TABLA PRINCIPAL AGRUPADA: POR DÍA, POR SEMANA O POR MES */}
+          {/* TABLA PRINCIPAL AGRUPADA: POR DÍA, POR SEMANA O POR MES (SOLO PANTALLA) */}
           {/* ==================================================================== */}
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden print:hidden">
             <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-extrabold text-base text-gray-900 flex items-center gap-2">
@@ -1027,87 +1193,116 @@ export const Reportes: React.FC = () => {
           </div>
 
           {/* ==================================================================== */}
-          {/* BITÁCORA DETALLADA DE JORNADAS AUDITADAS (AUDITORÍA COMPLETA) */}
+          {/* RESUMEN MENSUAL OPTIMIZADO PARA IMPRESIÓN PDF (100% SIN RECORTES)    */}
           {/* ==================================================================== */}
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-gray-100 flex items-center justify-between">
-              <div>
-                <h3 className="font-extrabold text-base text-gray-900 flex items-center gap-2">
-                  <span>📜</span> Desglose de Vales y Jornadas Individuales ({logsFiltrados.length})
+          <div className="hidden print:block space-y-4">
+            <div className="bg-white rounded-xl border border-gray-300 overflow-hidden">
+              <div className="px-4 py-2.5 bg-gray-900 text-white flex items-center justify-between">
+                <h3 className="font-black text-xs uppercase tracking-wider">
+                  Resumen Mensual de Consumo, Rendimiento y Horas Trabajadas
                 </h3>
-                <p className="text-xs text-gray-500">
-                  Lista detallada de registros diarios con horómetros, folios de vale para cobro y notas.
-                </p>
+                <span className="text-[10px] font-semibold text-gray-300">
+                  {resumenMensualPDF.length} {resumenMensualPDF.length === 1 ? 'mes' : 'meses'}
+                </span>
               </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs whitespace-nowrap">
-                <thead className="bg-gray-50 text-gray-600 font-bold uppercase tracking-wider text-[11px] border-b border-gray-200">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead className="bg-gray-100 text-gray-700 font-bold uppercase text-[10px] border-b border-gray-300">
                   <tr>
-                    <th className="p-3">Fecha</th>
-                    <th className="p-3">No. Vale</th>
-                    <th className="p-3 text-cyan-700">Ubicación / Obra</th>
-                    <th className="p-3">Máquina</th>
-                    <th className="p-3">Operador</th>
-                    <th className="p-3 text-right">Horóm. Inicial</th>
-                    <th className="p-3 text-right">Horóm. Final</th>
-                    <th className="p-3 text-right text-blue-700 font-bold">Horas Tot.</th>
-                    <th className="p-3 text-right text-amber-700 font-bold">H. Extras</th>
-                    <th className="p-3 text-right text-emerald-700 font-bold">Diesel (L)</th>
-                    <th className="p-3 text-right text-purple-700 font-bold">Rendimiento</th>
-                    <th className="p-3 min-w-[200px]">Notas de Cobro (Facturación)</th>
+                    <th className="p-2.5">Mes / Año</th>
+                    <th className="p-2.5 text-right text-blue-800">Horas Trabajadas</th>
+                    <th className="p-2.5 text-right text-amber-800">Horas Extras</th>
+                    <th className="p-2.5 text-right text-emerald-800">Combustible (L)</th>
+                    <th className="p-2.5 text-right text-purple-800">Rendimiento (L/h)</th>
+                    <th className="p-2.5 text-center">Jornadas</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {logsFiltrados.length === 0 ? (
+                <tbody className="divide-y divide-gray-200">
+                  {resumenMensualPDF.length === 0 ? (
                     <tr>
-                      <td colSpan={12} className="p-8 text-center text-gray-400 italic">
-                        No hay registros diarios guardados para estos filtros.
+                      <td colSpan={6} className="p-6 text-center text-gray-400 italic">
+                        Sin registros en el período seleccionado.
                       </td>
                     </tr>
                   ) : (
-                    logsFiltrados.map((log) => {
-                      const rendDia = log.hoursWorked > 0 ? (log.fuelLiters / log.hoursWorked).toFixed(2) : '-';
-                      return (
-                        <tr key={log.id} className="hover:bg-gray-50/70 transition-colors">
-                          <td className="p-3 font-mono text-gray-800 font-semibold">{log.date}</td>
-                          <td className="p-3 font-mono font-black text-gray-900">
-                            {log.ticketNumber ? (
-                              <span className="bg-gray-100 text-gray-900 px-2 py-0.5 rounded border border-gray-300 font-bold">
-                                {log.ticketNumber}
-                              </span>
-                            ) : (
-                              <span className="text-gray-400 italic font-normal">Sin vale</span>
-                            )}
-                          </td>
-                          <td className="p-3 font-semibold text-cyan-800">{log.locationName || '-'}</td>
-                          <td className="p-3 font-bold text-gray-900">{log.machineName}</td>
-                          <td className="p-3 text-gray-600">{log.operatorName || '-'}</td>
-                          <td className="p-3 text-right font-mono text-gray-600">{log.initialHours.toFixed(1)}</td>
-                          <td className="p-3 text-right font-mono font-bold text-gray-900">{log.finalHours.toFixed(1)}</td>
-                          <td className="p-3 text-right font-mono font-black text-blue-700">
-                            +{log.hoursWorked.toFixed(1)} hrs
-                          </td>
-                          <td className="p-3 text-right font-mono font-bold text-amber-700">
-                            {log.extraHours > 0 ? `${log.extraHours.toFixed(1)} hrs` : '-'}
-                          </td>
-                          <td className="p-3 text-right font-mono font-bold text-emerald-700">
-                            {log.fuelLiters > 0 ? `${log.fuelLiters.toFixed(1)} L` : '-'}
-                          </td>
-                          <td className="p-3 text-right font-mono font-bold text-purple-700">
-                            {rendDia !== '-' ? `${rendDia} L/h` : '-'}
-                          </td>
-                          <td className="p-3 text-gray-700 whitespace-normal max-w-xs text-[11px] italic">
-                            {log.billingNotes || '-'}
-                          </td>
-                        </tr>
-                      );
-                    })
+                    resumenMensualPDF.map((item) => (
+                      <tr key={`pdf-mes-${item.clave}`}>
+                        <td className="p-2.5 font-bold text-gray-900">{item.label}</td>
+                        <td className="p-2.5 text-right font-mono font-bold text-blue-800">
+                          {item.horas.toFixed(1)} hrs
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-bold text-amber-800">
+                          {item.extras > 0 ? `${item.extras.toFixed(1)} hrs` : '-'}
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-bold text-emerald-800">
+                          {item.combustible.toFixed(1)} L
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-black text-purple-800">
+                          {item.rendimiento > 0 ? `${item.rendimiento.toFixed(2)} L/h` : '0.00 L/h'}
+                        </td>
+                        <td className="p-2.5 text-center font-mono text-gray-700">{item.vales}</td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
+                <tfoot className="bg-gray-100 font-black text-[11px] text-gray-900 border-t-2 border-gray-400">
+                  <tr>
+                    <td className="p-2.5 uppercase">TOTAL DEL PERÍODO</td>
+                    <td className="p-2.5 text-right font-mono text-blue-900">{kpis.totalHoras.toFixed(1)} hrs</td>
+                    <td className="p-2.5 text-right font-mono text-amber-900">{kpis.totalExtras.toFixed(1)} hrs</td>
+                    <td className="p-2.5 text-right font-mono text-emerald-900">{kpis.totalCombustible.toFixed(1)} L</td>
+                    <td className="p-2.5 text-right font-mono text-purple-900">{kpis.rendimiento.toFixed(2)} L/h</td>
+                    <td className="p-2.5 text-center font-mono">{kpis.totalVales}</td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
+
+            {/* Si el reporte incluye TODAS las máquinas, agregar también desglose compacto por máquina */}
+            {filtroMaquinaId === 'all' && (
+              <div className="bg-white rounded-xl border border-gray-300 overflow-hidden">
+                <div className="px-4 py-2 bg-gray-800 text-white">
+                  <h3 className="font-black text-xs uppercase tracking-wider">
+                    Desglose por Máquina en el Período
+                  </h3>
+                </div>
+                <table className="w-full text-left text-[11px] border-collapse">
+                  <thead className="bg-gray-100 text-gray-700 font-bold uppercase text-[10px] border-b border-gray-300">
+                    <tr>
+                      <th className="p-2">Máquina</th>
+                      <th className="p-2 text-right text-blue-800">Horas</th>
+                      <th className="p-2 text-right text-amber-800">Extras</th>
+                      <th className="p-2 text-right text-emerald-800">Combustible</th>
+                      <th className="p-2 text-right text-purple-800">Rendimiento</th>
+                      <th className="p-2 text-center">Jornadas</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {resumenPorMaquina
+                      .filter((it) => !soloMaquinasActivas || it.horas > 0 || it.combustible > 0 || it.vales > 0)
+                      .map((item) => (
+                        <tr key={`pdf-mach-${item.machine.id}`}>
+                          <td className="p-2 font-bold text-gray-900">
+                            #{item.machine.numero} {item.machine.marca} {item.machine.modelo}
+                          </td>
+                          <td className="p-2 text-right font-mono font-bold text-blue-800">
+                            {item.horas.toFixed(1)} hrs
+                          </td>
+                          <td className="p-2 text-right font-mono text-amber-800">
+                            {item.extras > 0 ? `${item.extras.toFixed(1)} hrs` : '-'}
+                          </td>
+                          <td className="p-2 text-right font-mono font-bold text-emerald-800">
+                            {item.combustible.toFixed(1)} L
+                          </td>
+                          <td className="p-2 text-right font-mono font-black text-purple-800">
+                            {item.rendimiento > 0 ? `${item.rendimiento.toFixed(2)} L/h` : '0.00 L/h'}
+                          </td>
+                          <td className="p-2 text-center font-mono text-gray-700">{item.vales}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* PIE DE FIRMAS PARA IMPRESIÓN */}
