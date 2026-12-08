@@ -174,7 +174,8 @@ export type SubmoduloTaller =
     | 'tallerMateriales'
     | 'tallerDestajos'
     | 'tallerPrecios'
-    | 'tallerPagar';
+    | 'tallerPagar'
+    | 'tallerResumenGlobal';
 
 export interface PermisosUsuario {
     obras: boolean;
@@ -188,6 +189,7 @@ export interface PermisosUsuario {
     tallerDestajos?: boolean;
     tallerPrecios?: boolean;
     tallerPagar?: boolean;
+    tallerResumenGlobal?: boolean;
     catalogo: boolean;
     materiales: boolean;
     maquinaria?: boolean;
@@ -206,6 +208,7 @@ export const SUBMODULOS_TALLER: {
     { id: 'tallerDestajos', nombre: '3. Liquidación de Destajos Semanal', nombreCorto: 'Destajos', icono: '💰' },
     { id: 'tallerPrecios', nombre: 'Editar Precios de Destajo', nombreCorto: 'Precios', icono: '✏️' },
     { id: 'tallerPagar', nombre: 'Autorizar / Pagar Destajos', nombreCorto: 'Pagar', icono: '✅' },
+    { id: 'tallerResumenGlobal', nombre: '4. Concentrado Global por Semana (Todas las Obras)', nombreCorto: 'Global', icono: '📊' },
 ];
 
 export function resolverSubmoduloTaller(
@@ -221,7 +224,7 @@ export function resolverSubmoduloTaller(
     if (sub === 'tallerDestajos') {
         return usuario.rol === 'Administración' || usuario.rol === 'Administrador de Taller';
     }
-    if (sub === 'tallerPrecios' || sub === 'tallerPagar') {
+    if (sub === 'tallerPrecios' || sub === 'tallerPagar' || sub === 'tallerResumenGlobal') {
         return usuario.rol === 'Administración';
     }
     return false;
@@ -271,6 +274,7 @@ export const PERMISOS_DEFAULT: PermisosUsuario = {
     tallerDestajos: false,
     tallerPrecios: false,
     tallerPagar: false,
+    tallerResumenGlobal: false,
     catalogo: false,
     materiales: false,
     maquinaria: false,
@@ -289,6 +293,7 @@ export const PERMISOS_ADMIN: PermisosUsuario = {
     tallerDestajos: true,
     tallerPrecios: true,
     tallerPagar: true,
+    tallerResumenGlobal: true,
     catalogo: true,
     materiales: true,
     maquinaria: true,

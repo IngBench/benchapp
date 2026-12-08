@@ -145,6 +145,7 @@ export interface DestajosTallerProps {
   puedeVerSeccionDestajos?: boolean;
   puedeEditarPrecioDestajo?: boolean;
   puedeMarcarPagoDestajo?: boolean;
+  puedeVerResumenGlobal?: boolean;
 }
 
 export default function DestajosTaller({
@@ -154,6 +155,7 @@ export default function DestajosTaller({
   puedeVerSeccionDestajos = false,
   puedeEditarPrecioDestajo = false,
   puedeMarcarPagoDestajo = false,
+  puedeVerResumenGlobal = false,
 }: DestajosTallerProps = {}) {
   const { obras: obrasCloud, modelos, materiales, cargandoObras, errorDatos } = useErpData();
   const [obras, setObras] = useState<Obra[]>(obrasCloud);
@@ -174,6 +176,10 @@ export default function DestajosTaller({
   // Control de matriz semanal de destajos (52 semanas)
   const [anioDestajo, setAnioDestajo] = useState<number>(2026);
   const [filtroSemanas, setFiltroSemanas] = useState<'todas' | 'con_movimiento' | 'q1' | 'q2' | 'q3' | 'q4'>('todas');
+
+  // Control de Sección 4: Concentrado Global por Semana (Todas las Obras)
+  const [anioGlobal, setAnioGlobal] = useState<number>(2026);
+  const [filtroGlobal, setFiltroGlobal] = useState<'con_movimiento' | 'todas' | 'q1' | 'q2' | 'q3' | 'q4'>('con_movimiento');
 
   const debouncePrecioRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const debounceCantidadAdminRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1164,14 +1170,14 @@ export default function DestajosTaller({
     }, 500);
   };
 
-  // Calcular costo destajo unitario (manual si existe, de lo contrario receta de fabricación * preciosFactura)
-  const calcularCostoDestajoUnitario = (el: ElementoObra) => {
+  // Calcular costo destajo unitario para un elemento de cualquier obra (manual o receta * preciosFactura)
+  const calcularCostoUnitarioEnObra = (obra: Obra | undefined, el: ElementoObra) => {
     const receta = obtenerRecetaEfectiva(el);
     let calculado = 0;
     receta.forEach((req) => {
       const mat = materiales.find((m) => m.id === req.materialId);
       const longitudVenta = mat?.longitudTramo || 6;
-      const precioObj = obraActiva?.preciosFactura?.find((p) => p.materialId === req.materialId);
+      const precioObj = obra?.preciosFactura?.find((p) => p.materialId === req.materialId);
       const precioPorTramo = precioObj ? precioObj.costoRealPorMetro : 0;
       calculado += req.cantidadMetros * (precioPorTramo / longitudVenta);
     });
@@ -1182,6 +1188,10 @@ export default function DestajosTaller({
       aplicado: tieneManual ? el.precioDestajoManual! : calculado,
     };
   };
+
+  // Calcular costo destajo unitario (manual si existe, de lo contrario receta de fabricación * preciosFactura)
+  const calcularCostoDestajoUnitario = (el: ElementoObra) =>
+    calcularCostoUnitarioEnObra(obraActiva, el);
 
   // Lista consolidada de todos los materiales usados por todos los modelos de la obra activa
   // Suma (metros por pieza × cantidad de piezas de cada modelo)
@@ -1334,6 +1344,92 @@ export default function DestajosTaller({
     return true;
   });
 
+  // ====================================================================
+  // SECCIÓN 4: CÁLCULO DEL CONCENTRADO GLOBAL POR SEMANA (TODAS LAS OBRAS)
+  // ====================================================================
+  const semanasCalendarioGlobal = generarSemanasDelAnio(anioGlobal);
+  const resumenGlobalPorSemana = (() => {
+    if (!puedeVerResumenGlobal) return [];
+
+    // Pre-indexar semanas guardadas por obra para acceso O(1)
+    const obrasConMapa = obras.map((obra) => {
+      const mapa = new Map<string, SemanaDestajoObra>();
+      (obra.destajosSemanales || []).forEach((s) => mapa.set(s.clave, s));
+      return { obra, mapa };
+    });
+
+    return semanasCalendarioGlobal.map((sem) => {
+      let totalProyectado = 0;
+      let totalReal = 0;
+      let totalPagado = 0;
+      const desgloseObras: {
+        obraId: string;
+        obraNombre: string;
+        proyectado: number;
+        real: number;
+        pagada: boolean;
+      }[] = [];
+
+      obrasConMapa.forEach(({ obra, mapa }) => {
+        const guardada = mapa.get(sem.clave);
+        if (!guardada) return;
+
+        let proyObra = 0;
+        let realObra = 0;
+        let pzasObra = 0;
+
+        (obra.elementos || []).forEach((el) => {
+          const celda = guardada.celdas?.[el.id];
+          if (!celda) return;
+          const p = celda.proyectado || 0;
+          const r = celda.real || 0;
+          if (p <= 0 && r <= 0) return;
+          pzasObra += p + r;
+          const { aplicado } = calcularCostoUnitarioEnObra(obra, el);
+          proyObra += p * aplicado;
+          realObra += r * aplicado;
+        });
+
+        if (pzasObra > 0 || guardada.pagada) {
+          totalProyectado += proyObra;
+          totalReal += realObra;
+          if (guardada.pagada) totalPagado += realObra;
+          desgloseObras.push({
+            obraId: obra.id,
+            obraNombre: obra.nombre,
+            proyectado: proyObra,
+            real: realObra,
+            pagada: !!guardada.pagada,
+          });
+        }
+      });
+
+      return {
+        sem,
+        desgloseObras,
+        totalProyectado,
+        totalReal,
+        totalPagado,
+        totalPendiente: Math.max(0, totalReal - totalPagado),
+      };
+    });
+  })();
+
+  const resumenGlobalVisibles = resumenGlobalPorSemana.filter((row) => {
+    if (filtroGlobal === 'todas') return true;
+    if (filtroGlobal === 'q1') return row.sem.trimestre === 1;
+    if (filtroGlobal === 'q2') return row.sem.trimestre === 2;
+    if (filtroGlobal === 'q3') return row.sem.trimestre === 3;
+    if (filtroGlobal === 'q4') return row.sem.trimestre === 4;
+    if (filtroGlobal === 'con_movimiento') return row.desgloseObras.length > 0;
+    return true;
+  });
+
+  const kpiGlobalProyectado = resumenGlobalPorSemana.reduce((acc, r) => acc + r.totalProyectado, 0);
+  const kpiGlobalReal = resumenGlobalPorSemana.reduce((acc, r) => acc + r.totalReal, 0);
+  const kpiGlobalPagado = resumenGlobalPorSemana.reduce((acc, r) => acc + r.totalPagado, 0);
+  const kpiGlobalPendiente = Math.max(0, kpiGlobalReal - kpiGlobalPagado);
+
   return (
     <div className="space-y-6">
       {errorRed && (
@@ -1383,7 +1479,7 @@ export default function DestajosTaller({
 
       {obraActiva && (
         <>
-          {!puedeVerAvanceFisico && !puedeVerMaterialesConPrecio && !puedeVerSeccionDestajos && (
+          {!puedeVerAvanceFisico && !puedeVerMaterialesConPrecio && !puedeVerSeccionDestajos && !puedeVerResumenGlobal && (
             <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-6 text-center text-xs font-bold text-amber-800 dark:text-amber-200">
               No tienes submódulos habilitados en Taller y Destajos. Solicita al administrador activar al menos una sección en Control de Usuarios.
             </div>
@@ -2611,6 +2707,198 @@ export default function DestajosTaller({
           </div>
           )}
         </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* SECCIÓN 4: CONCENTRADO GLOBAL DE DESTAJOS POR SEMANA (TODAS LAS OBRAS) */}
+      {/* Visible incluso sin obra seleccionada para planeación financiera      */}
+      {/* ==================================================================== */}
+      {puedeVerResumenGlobal && (
+        <div className="bg-white dark:bg-gray-900 p-5 rounded-xl border border-indigo-200 dark:border-indigo-900 shadow-sm">
+          <div className="flex flex-wrap justify-between items-start gap-3 mb-4 border-b border-gray-200 dark:border-gray-800 pb-3">
+            <div>
+              <h3 className="font-black text-gray-900 dark:text-white text-base flex items-center gap-2">
+                <span>📊</span> 4. Concentrado Global de Destajos por Semana (Todas las Obras)
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Suma automática de todas las obras ({obras.length} obra{obras.length === 1 ? '' : 's'}) por semana para conocer el total semanal proyectado y real a pagar.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={anioGlobal}
+                onChange={(e) => setAnioGlobal(Number(e.target.value))}
+                className="px-2.5 py-1.5 border border-gray-300 dark:border-gray-700 rounded-lg font-black bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                title="Año del concentrado global"
+              >
+                {[2025, 2026, 2027, 2028].map((a) => (
+                  <option key={a} value={a}>
+                    Año {a}
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex flex-wrap rounded-lg border border-gray-300 dark:border-gray-700 overflow-hidden bg-gray-50 dark:bg-gray-800">
+                {(
+                  [
+                    { id: 'con_movimiento', label: 'Con movimiento' },
+                    { id: 'todas', label: `Todas (${semanasCalendarioGlobal.length})` },
+                    { id: 'q1', label: 'T1' },
+                    { id: 'q2', label: 'T2' },
+                    { id: 'q3', label: 'T3' },
+                    { id: 'q4', label: 'T4' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFiltroGlobal(f.id)}
+                    className={`px-2.5 py-1.5 font-bold text-[11px] transition-colors cursor-pointer ${
+                      filtroGlobal === f.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* KPIs GLOBALES DEL AÑO */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <div className="bg-amber-50 dark:bg-amber-950/40 p-3.5 rounded-xl text-center border border-amber-200 dark:border-amber-800">
+              <p className="text-[11px] text-amber-800 dark:text-amber-300 font-bold mb-0.5">
+                Proyectado Global {anioGlobal}
+              </p>
+              <p className="text-lg font-black text-amber-700 dark:text-amber-300">
+                ${kpiGlobalProyectado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </div>
+            <div className="bg-indigo-50 dark:bg-indigo-950/40 p-3.5 rounded-xl text-center border border-indigo-200 dark:border-indigo-800">
+              <p className="text-[11px] text-indigo-800 dark:text-indigo-300 font-bold mb-0.5">
+                Total Real Generado {anioGlobal}
+              </p>
+              <p className="text-lg font-black text-indigo-800 dark:text-indigo-200">
+                ${kpiGlobalReal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </div>
+            <div className="bg-emerald-50 dark:bg-emerald-950/40 p-3.5 rounded-xl text-center border border-emerald-200 dark:border-emerald-800">
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-bold mb-0.5">
+                Total Ya Pagado
+              </p>
+              <p className="text-lg font-black text-emerald-700 dark:text-emerald-300">
+                ${kpiGlobalPagado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </div>
+            <div className="bg-red-50 dark:bg-red-950/40 p-3.5 rounded-xl text-center border border-red-200 dark:border-red-800">
+              <p className="text-[11px] text-red-700 dark:text-red-300 font-bold mb-0.5">
+                Total Pendiente de Pago
+              </p>
+              <p className="text-lg font-black text-red-700 dark:text-red-300">
+                ${kpiGlobalPendiente.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+            </div>
+          </div>
+
+          {/* TABLA CONCENTRADA POR SEMANA */}
+          <div className="overflow-auto max-h-[52vh] min-h-[200px] rounded-lg border border-gray-200 dark:border-gray-800">
+            <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
+              <thead className="sticky top-0 z-10 bg-indigo-950 text-white shadow-sm">
+                <tr>
+                  <th className="p-3 font-black min-w-[175px] sticky left-0 bg-indigo-950 z-20 border-r border-indigo-800">
+                    Semana del Año
+                  </th>
+                  <th className="p-3 font-bold min-w-[280px]">Desglose por Obra</th>
+                  <th className="p-3 text-right font-bold text-amber-300">Total Proyectado ($)</th>
+                  <th className="p-3 text-right font-bold text-emerald-300">Total A Pagar Real ($)</th>
+                  <th className="p-3 text-right font-bold text-blue-300">Ya Pagado ($)</th>
+                  <th className="p-3 text-right font-bold text-rose-300">Pendiente Pago ($)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+                {resumenGlobalVisibles.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-8 text-center text-gray-400 dark:text-gray-500 italic">
+                      No hay movimientos semanales registrados en {anioGlobal} en ninguna obra. Cambia el filtro a "Todas" o captura piezas en una obra.
+                    </td>
+                  </tr>
+                ) : (
+                  resumenGlobalVisibles.map((row) => {
+                    const todoLiquidado = row.totalReal > 0 && row.totalPendiente === 0;
+                    return (
+                      <tr
+                        key={`global-${row.sem.clave}`}
+                        className={`transition-colors ${
+                          todoLiquidado
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                            : row.totalPendiente > 0
+                              ? 'bg-amber-50/30 dark:bg-amber-950/10'
+                              : 'hover:bg-gray-50 dark:hover:bg-gray-800/40'
+                        }`}
+                      >
+                        <td className="p-2.5 sticky left-0 bg-white dark:bg-gray-900 z-10 border-r border-gray-200 dark:border-gray-800">
+                          <div className="font-black text-gray-900 dark:text-white leading-tight">
+                            {row.sem.titulo}
+                          </div>
+                          <div className="text-[10px] text-gray-500 dark:text-gray-400">
+                            {row.sem.rangoTexto}
+                          </div>
+                        </td>
+                        <td className="p-2.5 whitespace-normal">
+                          {row.desgloseObras.length === 0 ? (
+                            <span className="text-gray-400 italic text-[11px]">Sin movimientos</span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {row.desgloseObras.map((d) => (
+                                <button
+                                  key={`${row.sem.clave}-${d.obraId}`}
+                                  type="button"
+                                  onClick={() => setObraActivaId(d.obraId)}
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                                    d.pagada
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                                      : 'bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-800 dark:text-gray-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                                  }`}
+                                  title="Haz clic para abrir el detalle de esta obra arriba"
+                                >
+                                  {d.obraNombre}: Proy ${d.proyectado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | Real ${d.real.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  {d.pagada ? ' ✓' : ''}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-amber-800 dark:text-amber-300 bg-amber-50/30 dark:bg-amber-950/10">
+                          ${row.totalProyectado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-300 bg-emerald-50/30 dark:bg-emerald-950/10">
+                          ${row.totalReal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-blue-700 dark:text-blue-300">
+                          ${row.totalPagado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="p-2.5 text-right font-black">
+                          {todoLiquidado ? (
+                            <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px]">
+                              ✓ Liquidada
+                            </span>
+                          ) : (
+                            <span className={row.totalPendiente > 0 ? 'text-red-700 dark:text-red-400' : 'text-gray-400'}>
+                              ${row.totalPendiente.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {/* MODAL PARA AGREGAR MODELO EXISTENTE O CREAR NUEVO MODELO (EXCLUSIVO ADMIN) */}

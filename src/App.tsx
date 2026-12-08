@@ -532,6 +532,7 @@ export default function App() {
                   puedeVerSeccionDestajos={resolverSubmoduloTaller(perfilUsuario, 'tallerDestajos')}
                   puedeEditarPrecioDestajo={resolverSubmoduloTaller(perfilUsuario, 'tallerPrecios')}
                   puedeMarcarPagoDestajo={resolverSubmoduloTaller(perfilUsuario, 'tallerPagar')}
+                  puedeVerResumenGlobal={resolverSubmoduloTaller(perfilUsuario, 'tallerResumenGlobal')}
                 />
               )}
               {activeView === 'materiales' && <CatalogoMateriales />}
