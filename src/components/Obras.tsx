@@ -54,6 +54,8 @@ export default function Obras() {
 
   // Selector para importar desde presupuesto
   const [presupuestoImportarId, setPresupuestoImportarId] = useState('');
+  const [partidasRegistradasLocal, setPartidasRegistradasLocal] = useState<string[]>([]);
+  const [inputNuevaPartida, setInputNuevaPartida] = useState('');
   const [imprimiendoCliente, setImprimiendoCliente] = useState(false);
   const [imagenLightbox, setImagenLightbox] = useState<{ src: string; titulo: string } | null>(null);
 
@@ -326,11 +328,37 @@ export default function Obras() {
     }
   };
 
-  // LIMPIAR FORMULARIO DE CONCEPTO
-  const limpiarFormPartida = () => {
+  // Limpiar partidas locales temporales al cambiar de obra activa
+  useEffect(() => {
+    setPartidasRegistradasLocal([]);
+    setInputNuevaPartida('');
+  }, [obraActiva?.id]);
+
+  // Lista unificada de partidas creadas o presentes en el Catálogo Autorizado de la obra activa
+  const partidasDisponiblesCatalogo = Array.from(
+    new Set([
+      ...(obraActiva?.catalogoAutorizado || [])
+        .map((p) => (p.nombrePartida || '').trim().toUpperCase())
+        .filter(Boolean),
+      ...partidasRegistradasLocal,
+    ])
+  );
+
+  const agregarNuevaPartidaCatalogo = () => {
+    const limpia = inputNuevaPartida.trim().toUpperCase();
+    if (!limpia) return;
+    if (!partidasDisponiblesCatalogo.includes(limpia)) {
+      setPartidasRegistradasLocal((prev) => [...prev, limpia]);
+    }
+    setFormPartida((prev) => ({ ...prev, nombrePartida: limpia }));
+    setInputNuevaPartida('');
+  };
+
+  // LIMPIAR FORMULARIO DE CONCEPTO (conserva la partida activa cuando se capturan varios conceptos seguidos)
+  const limpiarFormPartida = (conservarPartida = false) => {
     setEditandoPartidaId(null);
-    setFormPartida({
-      nombrePartida: '',
+    setFormPartida((prev) => ({
+      nombrePartida: conservarPartida ? prev.nombrePartida : '',
       lote: '',
       codigo: '',
       modeloId: '',
@@ -338,7 +366,7 @@ export default function Obras() {
       unidad: 'PZA',
       cantidad: '1',
       precioUnitarioAutorizado: '',
-    });
+    }));
   };
 
   // GUARDAR O EDITAR CONCEPTO EN CATÁLOGO AUTORIZADO
@@ -388,7 +416,7 @@ export default function Obras() {
         ? 'Concepto actualizado y sincronizado con Almacén y Taller.'
         : 'Concepto agregado al catálogo autorizado y sincronizado con Almacén y Taller.'
     );
-    limpiarFormPartida();
+    limpiarFormPartida(!editandoPartidaId);
   };
 
   // CARGAR CONCEPTO PARA EDICIÓN
@@ -760,7 +788,7 @@ export default function Obras() {
               {editandoPartidaId && (
                 <button
                   type="button"
-                  onClick={limpiarFormPartida}
+                  onClick={() => limpiarFormPartida(false)}
                   className="text-xs bg-gray-500 hover:bg-gray-600 text-white font-bold px-3 py-1 rounded-lg cursor-pointer"
                 >
                   Cancelar Edición
@@ -768,18 +796,92 @@ export default function Obras() {
               )}
             </div>
 
+            {/* BARRA PREVIA DE PARTIDAS DEL CATÁLOGO (OPCIONAL — SE MANTIENE ACTIVA ENTRE CONCEPTOS) */}
+            <div className="mb-4 p-3 rounded-xl bg-slate-50 dark:bg-gray-800/70 border border-slate-200 dark:border-gray-700 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wide text-slate-700 dark:text-gray-200 flex items-center gap-1.5">
+                  <span>🏷️</span> Partidas del Catálogo (Opcional):
+                </span>
+                <div className="flex items-center gap-1.5 flex-1 sm:flex-initial max-w-sm">
+                  <input
+                    type="text"
+                    placeholder="Nueva partida (ej. DEPARTAMENTOS 3N+RG)"
+                    className="flex-1 min-w-[180px] px-2.5 py-1.5 border border-indigo-300 dark:border-indigo-700 rounded-lg text-xs uppercase bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+                    value={inputNuevaPartida}
+                    onChange={(e) => setInputNuevaPartida(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        agregarNuevaPartidaCatalogo();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={agregarNuevaPartidaCatalogo}
+                    disabled={!inputNuevaPartida.trim()}
+                    className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold px-3 py-1.5 rounded-lg text-xs whitespace-nowrap shadow-sm transition-colors cursor-pointer"
+                  >
+                    + Agregar Partida
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFormPartida((prev) => ({ ...prev, nombrePartida: '' }))}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    !formPartida.nombrePartida
+                      ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-gray-900 border-slate-800 dark:border-slate-200 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800'
+                  }`}
+                >
+                  Sin partida (Catálogo General)
+                </button>
+                {partidasDisponiblesCatalogo.map((nomPartida) => {
+                  const activa = formPartida.nombrePartida.trim().toUpperCase() === nomPartida;
+                  return (
+                    <button
+                      key={nomPartida}
+                      type="button"
+                      onClick={() => setFormPartida((prev) => ({ ...prev, nombrePartida: nomPartida }))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        activa
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                          : 'bg-white dark:bg-gray-900 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                      }`}
+                    >
+                      🏷️ {nomPartida}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <form onSubmit={guardarConceptoCatalogo} className="grid grid-cols-2 md:grid-cols-12 gap-3 items-end">
               <div className="col-span-1 md:col-span-3">
                 <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
                   Partida / Prototipo
                 </label>
-                <input
-                  type="text"
-                  placeholder="Ej. TULIPAN PB"
-                  className="w-full p-2 border border-gray-300 dark:border-gray-700 rounded-lg text-xs uppercase bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-                  value={formPartida.nombrePartida}
+                <select
+                  className="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded-lg text-xs font-bold uppercase bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                  value={formPartida.nombrePartida.trim().toUpperCase()}
                   onChange={(e) => setFormPartida({ ...formPartida, nombrePartida: e.target.value })}
-                />
+                >
+                  <option value="">-- Sin partida (Catálogo General) --</option>
+                  {partidasDisponiblesCatalogo.map((nomPartida) => (
+                    <option key={nomPartida} value={nomPartida}>
+                      {nomPartida}
+                    </option>
+                  ))}
+                  {formPartida.nombrePartida.trim() &&
+                    !partidasDisponiblesCatalogo.includes(formPartida.nombrePartida.trim().toUpperCase()) && (
+                      <option value={formPartida.nombrePartida.trim().toUpperCase()}>
+                        {formPartida.nombrePartida.trim().toUpperCase()}
+                      </option>
+                    )}
+                </select>
               </div>
               <div className="col-span-1 md:col-span-2">
                 <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
