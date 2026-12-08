@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { db, auth, registrarNuevoUsuarioAuth } from '../firebase';
 import { getErrorCode, getErrorMessage } from '../utils/errors';
@@ -33,6 +33,7 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
     const [modalCrear, setModalCrear] = useState(false);
     const [modalEditar, setModalEditar] = useState(false);
     const [usuarioEditando, setUsuarioEditando] = useState<UsuarioERP | null>(null);
+    const [nuevoUidVinculacion, setNuevoUidVinculacion] = useState('');
 
     // Formulario de creación
     const [nuevoNombre, setNuevoNombre] = useState('');
@@ -368,7 +369,55 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                 ...(u.permisos || {})
             }
         });
+        setNuevoUidVinculacion('');
         setModalEditar(true);
+    };
+
+    // VINCULAR PERFIL EXISTENTE CON EL UID REAL DE FIREBASE AUTH (MIGRA EL DOCUMENTO ATÓMICAMENTE)
+    const vincularUidUsuario = async () => {
+        if (!usuarioEditando) return;
+        if (usuarioEditando.id === usuarioActualId) {
+            alert('No puedes cambiar el UID de tu propia cuenta activa.');
+            return;
+        }
+        const uidLimpio = nuevoUidVinculacion.trim();
+        if (!uidLimpio || uidLimpio.length < 10 || uidLimpio.includes('/')) {
+            alert('Ingresa un UID válido de Firebase Auth (cópialo exacto de la pantalla "Acceso Pendiente de Autorización").');
+            return;
+        }
+        if (uidLimpio === usuarioEditando.id) {
+            alert('Este perfil ya está vinculado exactamente a ese UID.');
+            return;
+        }
+        if (usuarios.some(u => u.id === uidLimpio)) {
+            alert('Ya existe otro usuario en el ERP con ese mismo UID.');
+            return;
+        }
+        if (!confirm(`¿Vincular el perfil y permisos de "${usuarioEditando.nombre}" (${usuarioEditando.email}) al UID real "${uidLimpio}"?\n\nEsto habilitará su acceso de inmediato.`)) {
+            return;
+        }
+
+        setGuardando(true);
+        try {
+            const batch = writeBatch(db);
+            const nuevoPerfil: UsuarioERP = {
+                ...usuarioEditando,
+                id: uidLimpio,
+                nombre: usuarioEditando.nombre.trim(),
+            };
+            batch.set(doc(db, 'usuarios', uidLimpio), nuevoPerfil);
+            batch.delete(doc(db, 'usuarios', usuarioEditando.id));
+            await batch.commit();
+
+            setUsuarioEditando(nuevoPerfil);
+            setNuevoUidVinculacion('');
+            alert(`¡Listo! El perfil de "${nuevoPerfil.nombre}" quedó vinculado al UID ${uidLimpio}. Ya puede ingresar al ERP al instante.`);
+        } catch (error: unknown) {
+            console.error('Error al vincular UID del usuario:', error);
+            alert(`No se pudo vincular el UID: ${getErrorMessage(error, 'Intenta de nuevo.')}`);
+        } finally {
+            setGuardando(false);
+        }
     };
 
     // GUARDAR MODIFICACIONES DE USUARIO
@@ -1115,6 +1164,40 @@ export default function ControlUsuarios({ usuarioActualId }: ControlUsuariosProp
                                     </label>
                                 </div>
                             </div>
+
+                            {/* VINCULAR UID REAL DE FIREBASE AUTH (SOLUCIONA "ACCESO PENDIENTE DE AUTORIZACIÓN") */}
+                            {usuarioEditando.id !== usuarioActualId && (
+                                <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-black text-amber-900">
+                                            🔗 Vincular UID de Firebase Auth
+                                        </span>
+                                        <span className="text-[10px] font-mono text-amber-800 bg-amber-100 px-2 py-0.5 rounded">
+                                            ID actual: {usuarioEditando.id}
+                                        </span>
+                                    </div>
+                                    <p className="text-[11px] text-amber-800 leading-snug">
+                                        Si al usuario le aparece <strong>"Acceso Pendiente de Autorización"</strong>, pega aquí el <strong>UID</strong> que se muestra en su pantalla y haz clic en Vincular.
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                        <input
+                                            type="text"
+                                            placeholder="Pega aquí el UID real (ej. 3oWM8Die4JPjC0k3tzU7QXns6r53)"
+                                            value={nuevoUidVinculacion}
+                                            onChange={e => setNuevoUidVinculacion(e.target.value)}
+                                            className="flex-1 min-w-[220px] p-2 border border-amber-300 rounded-lg text-xs font-mono bg-white text-gray-900"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={guardando || !nuevoUidVinculacion.trim()}
+                                            onClick={vincularUidUsuario}
+                                            className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold px-3.5 py-2 rounded-lg text-xs shadow-sm transition-colors cursor-pointer"
+                                        >
+                                            🔗 Vincular UID
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
 
                             {/* SELECCIÓN DE PERMISOS */}
                             <div className="bg-gray-50 p-4 rounded-xl border border-gray-200">
