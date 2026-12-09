@@ -469,25 +469,55 @@ export const Reportes: React.FC = () => {
     ];
     const map = new Map<
       string,
-      { clave: string; label: string; horas: number; extras: number; combustible: number; vales: number }
+      { clave: string; label: string; horas: number; extras: number; combustible: number; vales: number; logs: DailyLog[] }
     >();
     logsFiltrados.forEach((l) => {
       if (!l.date || l.date.length < 7) return;
       const clave = l.date.slice(0, 7); // YYYY-MM
       const [y, m] = clave.split('-').map(Number);
       const label = `${mesesNom[(m || 1) - 1] || clave} ${y}`;
-      const actual = map.get(clave) || { clave, label, horas: 0, extras: 0, combustible: 0, vales: 0 };
+      const actual = map.get(clave) || {
+        clave,
+        label,
+        horas: 0,
+        extras: 0,
+        combustible: 0,
+        vales: 0,
+        logs: [],
+      };
       actual.horas += l.hoursWorked || 0;
       actual.extras += l.extraHours || 0;
       actual.combustible += l.fuelLiters || 0;
       actual.vales += 1;
+      actual.logs.push(l);
       map.set(clave, actual);
     });
     return Array.from(map.values())
-      .map((item) => ({
-        ...item,
-        rendimiento: item.horas > 0 ? item.combustible / item.horas : 0,
-      }))
+      .map((item) => {
+        // Ordenar cronológicamente para obtener el primer horómetro inicial y último horómetro final del mes
+        const ordenados = [...item.logs].sort((a, b) => {
+          if (a.date !== b.date) return a.date.localeCompare(b.date);
+          return (a.initialHours || 0) - (b.initialHours || 0);
+        });
+        const primerConHorom = ordenados.find((l) => (l.initialHours || 0) > 0) || ordenados[0];
+        const ultimoConHorom =
+          [...ordenados].reverse().find((l) => (l.finalHours || 0) > 0) ||
+          ordenados[ordenados.length - 1];
+
+        return {
+          clave: item.clave,
+          label: item.label,
+          horas: item.horas,
+          extras: item.extras,
+          combustible: item.combustible,
+          vales: item.vales,
+          rendimiento: item.horas > 0 ? item.combustible / item.horas : 0,
+          horometroInicial: primerConHorom?.initialHours || 0,
+          valeInicial: primerConHorom?.ticketNumber || '',
+          horometroFinal: ultimoConHorom?.finalHours || 0,
+          valeFinal: ultimoConHorom?.ticketNumber || '',
+        };
+      })
       .sort((a, b) => a.clave.localeCompare(b.clave));
   }, [logsFiltrados]);
 
@@ -601,8 +631,8 @@ export const Reportes: React.FC = () => {
       {/* ======================================================================== */}
       {/* CABECERA EXCLUSIVA PARA IMPRESIÓN (MEMBRETE OFICIAL + EQUIPO + PERÍODO) */}
       {/* ======================================================================== */}
-      <div className="hidden print:block space-y-3 mb-4">
-        <div className="flex items-center justify-between border-b-2 border-gray-800 pb-3 gap-4">
+      <div className="hidden print:block space-y-3 mb-4 bg-white text-gray-900">
+        <div className="flex items-center justify-between border-b-2 border-gray-800 pb-3 gap-4 bg-white">
           <div className="flex items-center gap-3 min-w-0">
             <img src="/logo.jpeg" alt="Bench Ingeniería" className="h-12 object-contain flex-shrink-0" />
             <div className="min-w-0">
@@ -1209,6 +1239,12 @@ export const Reportes: React.FC = () => {
                 <thead className="bg-gray-100 text-gray-700 font-bold uppercase text-[10px] border-b border-gray-300">
                   <tr>
                     <th className="p-2.5">Mes / Año</th>
+                    {maquinaSeleccionadaObj && (
+                      <>
+                        <th className="p-2.5 text-right text-gray-800">Horómetro Inicial</th>
+                        <th className="p-2.5 text-right text-gray-800">Horómetro Final</th>
+                      </>
+                    )}
                     <th className="p-2.5 text-right text-blue-800">Horas Trabajadas</th>
                     <th className="p-2.5 text-right text-amber-800">Horas Extras</th>
                     <th className="p-2.5 text-right text-emerald-800">Combustible (L)</th>
@@ -1219,7 +1255,7 @@ export const Reportes: React.FC = () => {
                 <tbody className="divide-y divide-gray-200">
                   {resumenMensualPDF.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-6 text-center text-gray-400 italic">
+                      <td colSpan={maquinaSeleccionadaObj ? 8 : 6} className="p-6 text-center text-gray-400 italic">
                         Sin registros en el período seleccionado.
                       </td>
                     </tr>
@@ -1227,6 +1263,30 @@ export const Reportes: React.FC = () => {
                     resumenMensualPDF.map((item) => (
                       <tr key={`pdf-mes-${item.clave}`}>
                         <td className="p-2.5 font-bold text-gray-900">{item.label}</td>
+                        {maquinaSeleccionadaObj && (
+                          <>
+                            <td className="p-2 text-right">
+                              <div className="font-mono font-bold text-gray-900">
+                                {item.horometroInicial > 0 ? item.horometroInicial.toFixed(1) : '-'}
+                              </div>
+                              {item.valeInicial && (
+                                <div className="text-[9px] font-semibold text-gray-500">
+                                  Vale: {item.valeInicial}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2 text-right">
+                              <div className="font-mono font-bold text-gray-900">
+                                {item.horometroFinal > 0 ? item.horometroFinal.toFixed(1) : '-'}
+                              </div>
+                              {item.valeFinal && (
+                                <div className="text-[9px] font-semibold text-gray-500">
+                                  Vale: {item.valeFinal}
+                                </div>
+                              )}
+                            </td>
+                          </>
+                        )}
                         <td className="p-2.5 text-right font-mono font-bold text-blue-800">
                           {item.horas.toFixed(1)} hrs
                         </td>
@@ -1247,6 +1307,34 @@ export const Reportes: React.FC = () => {
                 <tfoot className="bg-gray-100 font-black text-[11px] text-gray-900 border-t-2 border-gray-400">
                   <tr>
                     <td className="p-2.5 uppercase">TOTAL DEL PERÍODO</td>
+                    {maquinaSeleccionadaObj && (
+                      <>
+                        <td className="p-2 text-right">
+                          <div className="font-mono text-gray-900">
+                            {resumenMensualPDF[0]?.horometroInicial
+                              ? resumenMensualPDF[0].horometroInicial.toFixed(1)
+                              : '-'}
+                          </div>
+                          {resumenMensualPDF[0]?.valeInicial && (
+                            <div className="text-[9px] font-semibold text-gray-500">
+                              Vale: {resumenMensualPDF[0].valeInicial}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2 text-right">
+                          <div className="font-mono text-gray-900">
+                            {resumenMensualPDF[resumenMensualPDF.length - 1]?.horometroFinal
+                              ? resumenMensualPDF[resumenMensualPDF.length - 1].horometroFinal.toFixed(1)
+                              : '-'}
+                          </div>
+                          {resumenMensualPDF[resumenMensualPDF.length - 1]?.valeFinal && (
+                            <div className="text-[9px] font-semibold text-gray-500">
+                              Vale: {resumenMensualPDF[resumenMensualPDF.length - 1].valeFinal}
+                            </div>
+                          )}
+                        </td>
+                      </>
+                    )}
                     <td className="p-2.5 text-right font-mono text-blue-900">{kpis.totalHoras.toFixed(1)} hrs</td>
                     <td className="p-2.5 text-right font-mono text-amber-900">{kpis.totalExtras.toFixed(1)} hrs</td>
                     <td className="p-2.5 text-right font-mono text-emerald-900">{kpis.totalCombustible.toFixed(1)} L</td>
