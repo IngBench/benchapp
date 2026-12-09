@@ -536,7 +536,9 @@ export default function App() {
                 />
               )}
               {activeView === 'materiales' && <CatalogoMateriales />}
-              {activeView === 'maquinaria' && <MachineryControl />}
+              {activeView === 'maquinaria' && (
+                <MachineryControl esAdmin={perfilUsuario.rol === 'Administrador'} />
+              )}
               {activeView === 'reportes' && <Reportes />}
               {activeView === 'usuarios' && perfilUsuario.rol === 'Administrador' && (
                 <ControlUsuarios usuarioActualId={usuarioActivo.uid} />

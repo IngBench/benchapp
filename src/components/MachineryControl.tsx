@@ -141,7 +141,11 @@ const STORAGE_KEYS = {
   MAINTENANCE_LOGS: 'bench_machinery_maintenance_logs',
 };
 
-export const MachineryControl: React.FC = () => {
+export interface MachineryControlProps {
+  esAdmin?: boolean;
+}
+
+export const MachineryControl: React.FC<MachineryControlProps> = ({ esAdmin = false }) => {
   // ============================================================================
   // ESTADOS CONECTADOS A FIREBASE FIRESTORE EN TIEMPO REAL
   // ============================================================================
@@ -804,8 +808,68 @@ export const MachineryControl: React.FC = () => {
   const [excelPreview, setExcelPreview] = useState<RegistroExcelPreview[]>([]);
   const [excelCargando, setExcelCargando] = useState(false);
   const [excelImportando, setExcelImportando] = useState(false);
+  const [limpiandoRegistros, setLimpiandoRegistros] = useState(false);
   const [excelError, setExcelError] = useState<string | null>(null);
   const [excelExito, setExcelExito] = useState<string | null>(null);
+
+  // Vaciar todos los registros diarios (combustible, horómetros, horas extras, rendimiento)
+  // Conserva intactas las Máquinas (reiniciando currentHours a 0), Operadores, Ubicaciones y Mantenimientos
+  const handleLimpiarTodosLosRegistros = async () => {
+    if (!esAdmin || limpiandoRegistros) return;
+
+    const confirmacion = window.prompt(
+      `⚠️ ACCIÓN DE ADMINISTRADOR\n\n` +
+        `Se eliminarán TODOS los registros diarios de operación (${dailyLogs.length} registros: combustible, horómetros, horas extras y rendimiento) y se reiniciará el horómetro actual de las ${machines.length} máquinas a 0.\n\n` +
+        `SE CONSERVARÁN INTACTOS:\n` +
+        `• Listado de Máquinas (${machines.length})\n` +
+        `• Listado de Operadores (${operators.length})\n` +
+        `• Listado de Ubicaciones (${locations.length})\n` +
+        `• Historial de Mantenimientos (${maintenanceLogs.length})\n\n` +
+        `Para confirmar, escribe exactamente la palabra: BORRAR`
+    );
+
+    if (confirmacion?.trim().toUpperCase() !== 'BORRAR') {
+      return;
+    }
+
+    setLimpiandoRegistros(true);
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < dailyLogs.length; i += CHUNK_SIZE) {
+        const chunk = dailyLogs.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((log) => {
+          batch.delete(doc(db, 'maquinaria_registros', log.id));
+        });
+        await batch.commit();
+      }
+
+      // Reiniciar currentHours a 0 en todas las máquinas para recibir el nuevo Excel limpio
+      if (machines.length > 0) {
+        const batchEq = writeBatch(db);
+        machines.forEach((m) => {
+          batchEq.update(doc(db, 'maquinaria_equipos', m.id), { currentHours: 0 });
+        });
+        await batchEq.commit();
+      }
+
+      try {
+        localStorage.removeItem(STORAGE_KEYS.DAILY_LOGS);
+      } catch {
+        // Ignorar si localStorage no está disponible
+      }
+
+      alert(
+        `¡Listo! Se eliminaron ${dailyLogs.length} registros diarios y se reiniciaron los horómetros a 0.\n` +
+          `Tus Máquinas, Operadores y Ubicaciones permanecen intactos. Ya puedes importar tu nuevo Excel.`
+      );
+    } catch (err: unknown) {
+      console.error('Error al limpiar registros de maquinaria:', err);
+      alert(`Error al limpiar registros: ${getErrorMessage(err, 'Verifica permisos de administrador.')}`);
+    } finally {
+      setLimpiandoRegistros(false);
+    }
+  };
 
   const abrirModalImportExcel = () => {
     setModalImportExcel(true);
@@ -1100,6 +1164,18 @@ export const MachineryControl: React.FC = () => {
             <span>📥</span>
             <span>Importar Excel</span>
           </button>
+          {esAdmin && (
+            <button
+              type="button"
+              disabled={limpiandoRegistros}
+              onClick={handleLimpiarTodosLosRegistros}
+              className="px-3 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer bg-red-900/80 hover:bg-red-700 disabled:opacity-50 text-red-100 shadow-sm border border-red-600/60"
+              title="Vaciar solo los registros diarios (horómetros, combustible, horas extras) conservando Máquinas, Operadores y Ubicaciones"
+            >
+              <span>🗑️</span>
+              <span>{limpiandoRegistros ? 'Limpiando...' : `Limpiar Registros (${dailyLogs.length})`}</span>
+            </button>
+          )}
         </div>
       </div>
 
